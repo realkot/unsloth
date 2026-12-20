@@ -52,6 +52,7 @@ import {
 
 import {
   cpuPower,
+  packageReading,
   cpuTemperature,
   formatGiB,
   formatGiBUsage,
@@ -473,6 +474,9 @@ function FloatingMonitorPanel({
     ramKnown && showDetails && !stale,
     detailMetrics,
   );
+  const packageInfo = packageW === null ? null : packageReading(
+    packageW, systemInfo.cpu?.ppt_w, systemInfo.cpu?.tdp_w,
+  );
   const cpuTemp = cpuTemperature(
     systemInfo.cpu?.temperature_c,
     ramKnown && showDetails && !stale,
@@ -783,12 +787,13 @@ function FloatingMonitorPanel({
               percent={cpuPercent}
             />
             {cpuTemp !== null && <TemperatureRow celsius={cpuTemp} cpu />}
-            {packageW !== null && (
+            {packageW !== null && packageInfo !== null && (
               <MeterRow
                 testId="floating-monitor-cpu-power"
                 label={t("settings.resources.liveMonitor.power")}
-                hint="CPU Package"
-                readout={formatPower(packageW, null)}
+                hint="CPU Package · PPT = power limit · TDP = thermal design power"
+                readout={packageInfo.text}
+                percent={packageInfo.ppt ? (packageW / packageInfo.ppt) * 100 : undefined}
                 compact={true}
               />
             )}

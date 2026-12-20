@@ -52,6 +52,25 @@ export function cpuPower(
   return enabled && metrics.has("power") && watts !== null && watts >= 0 ? watts : null;
 }
 
+export function packageReading(
+  draw: number,
+  pptW?: number | null,
+  tdpW?: number | null,
+) {
+  const ppt = finite(pptW);
+  const tdp = finite(tdpW);
+  const hasPpt = ppt !== null && ppt > 0;
+  const hasTdp = tdp !== null && tdp > 0;
+  const parts = [formatPower(draw, null)];
+  if (hasPpt) parts.push(`PPT ${watts(ppt)} W`);
+  if (hasTdp) parts.push(`TDP ${watts(tdp)} W`);
+  return {
+    text: parts.join(" / "),
+    ppt: hasPpt ? ppt : null,
+    tdp: hasTdp ? tdp : null,
+  };
+}
+
 export function cpuTemperature(
   value: number | null | undefined,
   enabled: boolean,

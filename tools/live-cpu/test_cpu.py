@@ -1,4 +1,5 @@
 from __future__ import annotations
+import re
 import os
 import ast
 import struct
@@ -17,7 +18,7 @@ module = ast.parse(
 exec(
     compile(
         ast.Module(
-            [node for node in module.body if getattr(node, "name", "") == "_lhm_sample"], []
+            [node for node in module.body if getattr(node, "name", "") in ("_lhm_sample", "default_tdp_w")], []
         ),
         "system_live.py",
         "exec",
@@ -39,21 +40,26 @@ class Samples(unittest.TestCase):
             ]:
                 with self.subTest(age=age, v=v):
                     m.return_value.__enter__.return_value = struct.pack(
-                        "<qdd", int(time.time()) - age, v, 72.31
+                        "<qddd", int(time.time()) - age, v, 72.31, 0
                     )
-                    self.assertEqual(_lhm_sample(), (want, 72.3 if 0 <= age < 8 else None))
+                    self.assertEqual(_lhm_sample(), (want, 72.3 if 0 <= age < 8 else None, None))
 
     def test_bad_power_does_not_hide_temperature(self):
         with patch.object(mmap, "mmap") as m:
             for watts in [-1, float("inf"), float("nan"), 10000]:
                 m.return_value.__enter__.return_value = struct.pack(
-                    "<qdd", int(time.time()), 43.5, watts
+                    "<qddd", int(time.time()), 43.5, watts, 142
                 )
-                self.assertEqual(_lhm_sample(), (43.5, None))
+                self.assertEqual(_lhm_sample(), (43.5, None, 142))
 
     def test_unavailable(self):
         with patch.object(mmap, "mmap", side_effect=OSError):
-            self.assertEqual(_lhm_sample(), (None, None))
+            self.assertEqual(_lhm_sample(), (None, None, None))
+
+    def test_exact_model_only(self):
+        self.assertEqual(default_tdp_w("AMD Ryzen 9 5900X 12-Core Processor   "), 105)
+        for name in (None, "", "AMD Ryzen 9 5900", "AMD Ryzen 9 5900XT"):
+            self.assertIsNone(default_tdp_w(name))
 
 
 if __name__ == "__main__":

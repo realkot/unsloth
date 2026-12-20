@@ -8,6 +8,7 @@ import test from "node:test";
 import {
   MONITOR_DETAIL_METRICS,
   cpuPower,
+  packageReading,
   cpuTemperature,
   formatGiBUsage,
   formatPower,
@@ -21,6 +22,14 @@ import {
 } from "../src/components/monitor-details.ts";
 
 const ALL = selectedDetailMetrics(undefined);
+
+test("CPU power distinguishes PPT from rated TDP and preserves high readings", () => {
+  assert.equal(packageReading(120, undefined, 105).text, "120 W / TDP 105 W");
+  assert.equal(packageReading(90, 142, 105).text, "90 W / PPT 142 W / TDP 105 W");
+  assert.equal(packageReading(85, 130).text, "85 W / PPT 130 W");
+  assert.equal(packageReading(66, NaN, -1).text, "66 W");
+  assert.equal(packageReading(66, 0, 105).ppt, null);
+});
 
 test("CPU power requires fresh package watts and the power metric", () => {
   for (const value of [undefined, null, NaN, Infinity, -1]) {

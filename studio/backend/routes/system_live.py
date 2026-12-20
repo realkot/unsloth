@@ -216,28 +216,37 @@ def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
     return None
 
 
-def _lhm_sample() -> tuple[Optional[float], Optional[float]]:
+def _lhm_sample() -> tuple[Optional[float], Optional[float], Optional[float]]:
     """Read an optional Windows CPU reader sample, in Celsius and package watts."""
     import mmap
     import struct
 
     try:
         with mmap.mmap(
-            -1, 24, tagname = r"Local\UnslothLhmCpuV2", access = mmap.ACCESS_READ
+            -1, 32, tagname = r"Local\UnslothLhmCpuV3", access = mmap.ACCESS_READ
         ) as shared:
-            stamp, temp, watts = struct.unpack("<qdd", shared[:])
+            stamp, temp, watts, ppt = struct.unpack("<qddd", shared[:])
             if shared[:8] == struct.pack("<q", stamp) and 0 <= time.time() - stamp <= 8:
                 return (
                     round(temp, 1) if 0 < temp < 130 else None,
                     round(watts, 1) if 0 <= watts < 10000 else None,
+                    round(ppt, 1) if 1 <= ppt < 10000 else None,
                 )
     except (OSError, ValueError, struct.error):
         pass
-    return None, None
+    return None, None, None
 
 
-def cpu_package_power_w() -> Optional[float]:
-    return _lhm_sample()[1] if sys.platform == "win32" else None
+def default_tdp_w(name: Optional[str]) -> Optional[int]:
+    # https://www.amd.com/en/products/processors/desktops/ryzen/5000-series/amd-ryzen-9-5900x.html
+    if re.fullmatch(r"AMD Ryzen 9 5900X(?: 12-Core Processor)?", " ".join((name or "").split()), re.I):
+        return 105
+    return None
+
+
+def cpu_power_info() -> dict:
+    _, watts, ppt = _lhm_sample() if sys.platform == "win32" else (None, None, None)
+    return {"power_draw_w": watts, "ppt_w": ppt, "tdp_w": default_tdp_w(cpu_name()) if watts is not None else None}
 
 
 def start_cpu_reader() -> None:
@@ -247,7 +256,7 @@ def start_cpu_reader() -> None:
     from pathlib import Path
 
     reader = Path.home() / ".unsloth" / "studio" / "cpu-reader" / "CpuReader.exe"
-    if not reader.is_file() or _lhm_sample() != (None, None):
+    if not reader.is_file() or _lhm_sample() != (None, None, None):
         return
 
     def request():
