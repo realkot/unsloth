@@ -534,7 +534,7 @@ from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
-from routes.system_live import router as system_live_router, _cached_cpu_temperature, cpu_power_info, start_cpu_reader
+from routes.system_live import router as system_live_router, cpu_telemetry, start_cpu_reader
 from routes.preview import router as preview_router
 from routes.editor_preview import (
     FRAME_UPLOAD_PATH,
@@ -3505,8 +3505,7 @@ def get_system_info(
             "logical_count": psutil.cpu_count(logical = True),
             "physical_count": psutil.cpu_count(logical = False),
             "usage_percent": _cpu_usage_percent(),
-            "temperature_c": _cached_cpu_temperature(),
-            **cpu_power_info(),
+            **cpu_telemetry(),
             "frequency_mhz": cpu_freq_mhz,
         },
         "memory": {
