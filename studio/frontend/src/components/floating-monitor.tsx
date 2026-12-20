@@ -51,6 +51,7 @@ import {
 } from "react";
 
 import {
+  cpuPower,
   cpuTemperature,
   formatGiB,
   formatGiBUsage,
@@ -114,7 +115,7 @@ function TemperatureRow({ celsius, cpu = false }: { celsius: number; cpu?: boole
     <MeterRow
       testId={cpu ? "floating-monitor-cpu-temperature" : undefined}
       label={t("settings.resources.liveMonitor.temperature")}
-      hint={cpu ? "CPU · Tctl/Tdie" : t("settings.resources.liveMonitor.temperatureHint")}
+      hint={cpu ? "CPU" : t("settings.resources.liveMonitor.temperatureHint")}
       readout={formatTemperature(celsius, unit)}
       percent={celsius}
       level={temperatureLevel(celsius)}
@@ -467,6 +468,11 @@ function FloatingMonitorPanel({
     (state) => state.detailMetrics,
   );
   const detailMetrics = selectedDetailMetrics(storedDetailMetrics);
+  const packageW = cpuPower(
+    systemInfo.cpu?.power_draw_w,
+    ramKnown && showDetails && !stale,
+    detailMetrics,
+  );
   const cpuTemp = cpuTemperature(
     systemInfo.cpu?.temperature_c,
     ramKnown && showDetails && !stale,
@@ -777,6 +783,15 @@ function FloatingMonitorPanel({
               percent={cpuPercent}
             />
             {cpuTemp !== null && <TemperatureRow celsius={cpuTemp} cpu />}
+            {packageW !== null && (
+              <MeterRow
+                testId="floating-monitor-cpu-power"
+                label={t("settings.resources.liveMonitor.power")}
+                hint="CPU Package"
+                readout={formatPower(packageW, null)}
+                compact={true}
+              />
+            )}
             <MeterRow
               testId={unifiedRow ? "floating-monitor-memory" : "floating-monitor-ram"}
               label={

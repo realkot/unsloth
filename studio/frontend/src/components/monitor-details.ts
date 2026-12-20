@@ -43,6 +43,15 @@ function finite(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+export function cpuPower(
+  value: number | null | undefined,
+  enabled: boolean,
+  metrics: ReadonlySet<MonitorDetailMetric>,
+): number | null {
+  const watts = finite(value);
+  return enabled && metrics.has("power") && watts !== null && watts >= 0 ? watts : null;
+}
+
 export function cpuTemperature(
   value: number | null | undefined,
   enabled: boolean,

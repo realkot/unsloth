@@ -17,7 +17,7 @@ module = ast.parse(
 exec(
     compile(
         ast.Module(
-            [node for node in module.body if getattr(node, "name", "") == "_lhm_temperature"], []
+            [node for node in module.body if getattr(node, "name", "") == "_lhm_sample"], []
         ),
         "system_live.py",
         "exec",
@@ -39,13 +39,21 @@ class Samples(unittest.TestCase):
             ]:
                 with self.subTest(age=age, v=v):
                     m.return_value.__enter__.return_value = struct.pack(
-                        "<qd", int(time.time()) - age, v
+                        "<qdd", int(time.time()) - age, v, 72.31
                     )
-                    self.assertEqual(_lhm_temperature(), want)
+                    self.assertEqual(_lhm_sample(), (want, 72.3 if 0 <= age < 8 else None))
+
+    def test_bad_power_does_not_hide_temperature(self):
+        with patch.object(mmap, "mmap") as m:
+            for watts in [-1, float("inf"), float("nan"), 10000]:
+                m.return_value.__enter__.return_value = struct.pack(
+                    "<qdd", int(time.time()), 43.5, watts
+                )
+                self.assertEqual(_lhm_sample(), (43.5, None))
 
     def test_unavailable(self):
         with patch.object(mmap, "mmap", side_effect=OSError):
-            self.assertIsNone(_lhm_temperature())
+            self.assertEqual(_lhm_sample(), (None, None))
 
 
 if __name__ == "__main__":

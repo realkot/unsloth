@@ -216,19 +216,28 @@ def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
     return None
 
 
-def _lhm_temperature() -> Optional[float]:
-    """Read the session-local sensor sample. Never return stale or invalid data."""
+def _lhm_sample() -> tuple[Optional[float], Optional[float]]:
+    """Read an optional Windows CPU reader sample, in Celsius and package watts."""
     import mmap
     import struct
 
     try:
-        with mmap.mmap(-1, 16, tagname = r"Local\UnslothLhmCpuV1", access = mmap.ACCESS_READ) as shared:
-            stamp, value = struct.unpack("<qd", shared[:])
-        if 0 <= time.time() - stamp <= 8 and 0 < value < 130:
-            return round(value, 1)
+        with mmap.mmap(
+            -1, 24, tagname = r"Local\UnslothLhmCpuV2", access = mmap.ACCESS_READ
+        ) as shared:
+            stamp, temp, watts = struct.unpack("<qdd", shared[:])
+            if shared[:8] == struct.pack("<q", stamp) and 0 <= time.time() - stamp <= 8:
+                return (
+                    round(temp, 1) if 0 < temp < 130 else None,
+                    round(watts, 1) if 0 <= watts < 10000 else None,
+                )
     except (OSError, ValueError, struct.error):
         pass
-    return None
+    return None, None
+
+
+def cpu_package_power_w() -> Optional[float]:
+    return _lhm_sample()[1] if sys.platform == "win32" else None
 
 
 def start_cpu_reader() -> None:
@@ -238,7 +247,7 @@ def start_cpu_reader() -> None:
     from pathlib import Path
 
     reader = Path.home() / ".unsloth" / "studio" / "cpu-reader" / "CpuReader.exe"
-    if not reader.is_file() or _lhm_temperature() is not None:
+    if not reader.is_file() or _lhm_sample() != (None, None):
         return
 
     def request():
@@ -255,7 +264,7 @@ def start_cpu_reader() -> None:
 
 def cpu_temperature_c() -> Optional[float]:
     if sys.platform == "win32":
-        return _lhm_temperature()
+        return _lhm_sample()[0]
     try:
         if sys.platform == "darwin":
             from utils.hardware import apple

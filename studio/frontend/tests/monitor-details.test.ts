@@ -7,6 +7,7 @@ import test from "node:test";
 
 import {
   MONITOR_DETAIL_METRICS,
+  cpuPower,
   cpuTemperature,
   formatGiBUsage,
   formatPower,
@@ -20,6 +21,17 @@ import {
 } from "../src/components/monitor-details.ts";
 
 const ALL = selectedDetailMetrics(undefined);
+
+test("CPU power requires fresh package watts and the power metric", () => {
+  for (const value of [undefined, null, NaN, Infinity, -1]) {
+    assert.equal(cpuPower(value, true, ALL), null);
+  }
+  assert.equal(cpuPower(0, true, ALL), 0);
+  assert.equal(cpuPower(72.5, true, ALL), 72.5);
+  assert.equal(cpuPower(72, false, ALL), null);
+  assert.equal(cpuPower(72, true, new Set(["temperature"])), null);
+  assert.equal(formatPower(72, null), "72 W");
+});
 
 test("CPU temperature requires fresh data and the temperature metric", () => {
   for (const value of [undefined, null, NaN, Infinity]) {
