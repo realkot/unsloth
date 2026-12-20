@@ -791,10 +791,12 @@ function FloatingMonitorPanel({
               <MeterRow
                 testId="floating-monitor-cpu-power"
                 label={t("settings.resources.liveMonitor.power")}
-                hint="CPU Package · PPT = power limit · TDP = thermal design power"
+                hint={packageInfo.scale === null ? "CPU Package" :
+                  `CPU Package · 0–${packageInfo.scale} W (${packageInfo.ppt ? "PPT" : "150% TDP"})`}
                 readout={packageInfo.text}
-                percent={packageInfo.ppt ? (packageW / packageInfo.ppt) * 100 : undefined}
                 compact={true}
+                percent={packageInfo.percent ?? undefined}
+                marker={packageInfo.marker}
               />
             )}
             <MeterRow

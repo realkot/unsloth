@@ -23,6 +23,22 @@ import {
 
 const ALL = selectedDetailMetrics(undefined);
 
+test("CPU power uses PPT first and otherwise marks TDP at two thirds", () => {
+  const fallback = packageReading(126, null, 105);
+  assert.equal(fallback.scale, 157.5);
+  assert.equal(fallback.percent, 80);
+  assert.ok(Math.abs((fallback.marker ?? 0) - 200 / 3) < 1e-8);
+  const actual = packageReading(70, 140, 105);
+  assert.equal(actual.percent, 50);
+  assert.equal(actual.marker, 75);
+  assert.equal(packageReading(0, 90, 105).marker, null);
+  assert.equal(packageReading(0, 140).percent, 0);
+  assert.equal(packageReading(80).percent, null);
+  const over = packageReading(178, null, 105);
+  assert.equal(over.percent, 100);
+  assert.equal(over.text, "178 W / TDP 105 W");
+});
+
 test("CPU power distinguishes PPT from rated TDP and preserves high readings", () => {
   assert.equal(packageReading(120, undefined, 105).text, "120 W / TDP 105 W");
   assert.equal(packageReading(90, 142, 105).text, "90 W / PPT 142 W / TDP 105 W");
