@@ -3396,6 +3396,7 @@ export const fr = {
         detailedView: "Vue détaillée",
         detailedViewDescription:
           "Affiche la charge, la température et la consommation de chaque GPU dans la fenêtre flottante.",
+        cpuLoad: "Charge CPU",
         gpuLoad: "Charge GPU",
         temperature: "Température",
         power: "Puissance",

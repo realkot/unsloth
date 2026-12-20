@@ -3361,6 +3361,7 @@ export const ar = {
         detailedView: "عرض مفصل",
         detailedViewDescription:
           "اعرض حمل كل وحدة GPU وحرارتها واستهلاكها للطاقة في النافذة العائمة.",
+        cpuLoad: "حمل CPU",
         gpuLoad: "حمل GPU",
         temperature: "الحرارة",
         power: "الطاقة",
