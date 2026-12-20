@@ -216,7 +216,46 @@ def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
     return None
 
 
+def _lhm_temperature() -> Optional[float]:
+    """Read the session-local sensor sample. Never return stale or invalid data."""
+    import mmap
+    import struct
+
+    try:
+        with mmap.mmap(-1, 16, tagname = r"Local\UnslothLhmCpuV1", access = mmap.ACCESS_READ) as shared:
+            stamp, value = struct.unpack("<qd", shared[:])
+        if 0 <= time.time() - stamp <= 8 and 0 < value < 130:
+            return round(value, 1)
+    except (OSError, ValueError, struct.error):
+        pass
+    return None
+
+
+def start_cpu_reader() -> None:
+    """Only the local Windows Desktop can request the optional helper at startup."""
+    if sys.platform != "win32":
+        return
+    from pathlib import Path
+
+    reader = Path.home() / ".unsloth" / "studio" / "cpu-reader" / "CpuReader.exe"
+    if not reader.is_file() or _lhm_temperature() is not None:
+        return
+
+    def request():
+        import ctypes
+
+        shell = ctypes.WinDLL("shell32").ShellExecuteW
+        shell.restype = ctypes.c_void_p
+        shell.argtypes = [ctypes.c_void_p] + [ctypes.c_wchar_p] * 4 + [ctypes.c_int]
+        if (shell(None, "runas", str(reader), None, str(reader.parent), 0) or 0) <= 32:
+            logger.info("CPU reader unavailable. Continuing without CPU temperature.")
+
+    threading.Thread(target = request, daemon = True, name = "cpu-reader-start").start()
+
+
 def cpu_temperature_c() -> Optional[float]:
+    if sys.platform == "win32":
+        return _lhm_temperature()
     try:
         if sys.platform == "darwin":
             from utils.hardware import apple

@@ -7,6 +7,7 @@ import test from "node:test";
 
 import {
   MONITOR_DETAIL_METRICS,
+  cpuTemperature,
   formatGiBUsage,
   formatPower,
   formatTemperature,
@@ -19,6 +20,16 @@ import {
 } from "../src/components/monitor-details.ts";
 
 const ALL = selectedDetailMetrics(undefined);
+
+test("CPU temperature requires fresh data and the temperature metric", () => {
+  for (const value of [undefined, null, NaN, Infinity]) {
+    assert.equal(cpuTemperature(value, true, ALL), null);
+  }
+  assert.equal(cpuTemperature(43.2, false, ALL), null);
+  assert.equal(cpuTemperature(43.2, true, selectedDetailMetrics(["power"])), null);
+  assert.equal(cpuTemperature(43.2, true, ALL), 43.2);
+  assert.equal(formatTemperature(40, "F"), "104°F");
+});
 
 test("stored metric selections survive and garbage falls back to every metric", () => {
   assert.deepEqual([...ALL], [...MONITOR_DETAIL_METRICS]);
