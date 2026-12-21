@@ -63,6 +63,7 @@ def install():
                 if not allowed and release == "0.1.939-beta":
                     # Accept only byte-identical backend files from known prior Desktop builds.
                     for revision in (
+                        "2c74eafac1a0059abb13feaa1f9b102c0080947a",
                         "6babe89d357479a1178f435840415e7d218d5e69",
                         "f4f4699276ee4e64a04119d3fb653b7d0b6e669a",
                     ):
