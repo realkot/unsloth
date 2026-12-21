@@ -20,5 +20,34 @@ class Reapply(unittest.TestCase):
             self.assertNotEqual(tag, install_cpu.build_identity(path, "v1", b"first patch"))
 
 
+    def test_patch_skips_only_identical_upstream_changes(self):
+        import subprocess
+        import reapply
+
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root)
+
+            git("init", "--quiet")
+            git("config", "core.autocrlf", "false")
+            for name in ("gear", "meter"):
+                (root / name).write_bytes(b"old\n")
+            git("add", ".")
+            base = git("write-tree").decode().strip()
+            for name in ("gear", "meter"):
+                (root / name).write_bytes(b"new\n")
+            patch = git("diff", "--binary", base)
+            (root / "meter").write_bytes(b"old\n")
+            reapply.apply_patch(root, patch)
+            self.assertEqual((root / "meter").read_bytes(), b"new\n")
+            reapply.apply_patch(root, patch)
+            (root / "gear").write_bytes(b"unexpected\n")
+            (root / "meter").write_bytes(b"old\n")
+            with self.assertRaises(RuntimeError):
+                reapply.apply_patch(root, patch)
+            self.assertEqual((root / "meter").read_bytes(), b"old\n")
+
+
 if __name__ == "__main__":
     unittest.main()

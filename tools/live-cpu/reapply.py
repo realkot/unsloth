@@ -19,6 +19,32 @@ def run(cwd, *args, **kwargs):
     subprocess.run(args, cwd=cwd, check=True, **kwargs)
 
 
+def apply_patch(src, patch):
+    """Check all files before writing. A backport can already be upstream."""
+    pending = []
+    for part in re.split(rb"(?m)(?=^diff --git )", patch):
+        if not part:
+            continue
+        if not part.startswith(b"diff --git "):
+            raise RuntimeError("Unexpected patch format")
+
+        def check(*args):
+            return subprocess.run(
+                ["git", "apply", "--check", *args, "-"], cwd=src, input=part,
+                capture_output=True,
+            )
+
+        forward = check()
+        if forward.returncode == 0:
+            pending.append(part)
+        elif check("--reverse").returncode:
+            raise RuntimeError(forward.stderr.decode(errors="replace").strip())
+    if pending:
+        changes = b"".join(pending)
+        run(src, "git", "apply", "--check", "-", input=changes)
+        run(src, "git", "apply", "-", input=changes)
+
+
 def main():
     release = ver(app)
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?", release):
@@ -59,8 +85,7 @@ def main():
                 "https://github.com/unslothai/unsloth.git",
                 src,
             )
-            run(src, "git", "apply", "--check", "-", input=patch)
-            run(src, "git", "apply", "-", input=patch)
+            apply_patch(src, patch)
         os.environ.update(
             TEMP=str(build),
             TMP=str(build),
