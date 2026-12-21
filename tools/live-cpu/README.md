@@ -32,3 +32,7 @@ For an isolated Windows test of aggregation, missing sensors and rediscovery, ru
     .\ReaderTest.exe
 
 CPU and GPU energy use the same selected window. Integration clips valid segments at the left edge, uses package sample age when available and excludes pauses. Chart reduction retains observed power and temperature extrema separately from the Wh calculation. With multiple packages, a failed package update suppresses aggregate watts while working packages still report temperature.
+
+The optional sampled_at_ms field identifies each hardware measurement. A stable offset maps it onto the chart clock. Duplicate and out-of-order observations add no energy. Missing temperature and power readings break only the affected series. GPU identifiers are collected across the full selected window.
+
+Reapply checks the binary, release and source patch before reusing a build. A native backup contains the executable plus main.py, routes/system_live.py, routes/inference.py and core/inference/api_monitor.py. For rollback, close Studio and restore all five from the same backup to their original locations. The four Python paths are relative to studio/backend. Backups use the file basenames. Browser history is independent of this backup.

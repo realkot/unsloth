@@ -1,4 +1,5 @@
 import ast
+import hashlib
 import sys
 import shutil
 import subprocess
@@ -31,13 +32,24 @@ def norm(b):
     return b.replace(b"\r\n", b"\n")
 
 
+BACKEND = ("main.py", "routes/system_live.py", "routes/inference.py", "core/inference/api_monitor.py")
+
+
+def build_identity(binary, tag, patch):
+    digest = hashlib.sha256(tag.encode() + patch)
+    with binary.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def install():
     built = package / "target/release/unsloth-studio.exe"
     release = ver(app)
     if release != ver(built) or release != os.environ["CPU_VERSION"]:
         raise RuntimeError("Build does not match installed release")
     files = {app: built}
-    for rel in ["main.py", "routes/system_live.py"]:
+    for rel in BACKEND:
         target = studio / "backend" / rel
         src = root / "studio/backend" / rel
         ast.parse(src.read_bytes())
@@ -47,7 +59,14 @@ def install():
             )
             if norm(target.read_bytes()) != norm(original):
                 previous = package / "previous" / target.name
-                if not previous.exists() or previous.read_bytes() != target.read_bytes():
+                allowed = previous.exists() and previous.read_bytes() == target.read_bytes()
+                if not allowed and release == "0.1.939-beta":
+                    known = subprocess.check_output([
+                        "git", "-C", str(root), "show",
+                        "f4f4699276ee4e64a04119d3fb653b7d0b6e669a:studio/backend/" + rel,
+                    ])
+                    allowed = norm(known) == norm(target.read_bytes())
+                if not allowed:
                     raise RuntimeError("Unexpected local changes: " + rel)
         files[target] = src
     changes = {p: s for p, s in files.items() if p.read_bytes() != s.read_bytes()}
@@ -72,7 +91,7 @@ def install():
         package.parent / "backups" / ("native-" + release + "-" + time.strftime("%Y%m%d-%H%M%S"))
     )
     backup.mkdir(parents=True)
-    for dst in changes:
+    for dst in files:
         shutil.copy2(dst, backup / dst.name)
     done = []
     try:
@@ -83,6 +102,8 @@ def install():
                 raise RuntimeError("Installation changed")
             os.replace(tmp, dst)
             done.append(dst)
+            if dst.read_bytes() != src.read_bytes():
+                raise RuntimeError("Verification failed: " + dst.name)
     except BaseException:
         for dst in done:
             shutil.copy2(backup / dst.name, dst)

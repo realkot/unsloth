@@ -12,7 +12,7 @@ here = Path(__file__).resolve().parent
 repo = here.parents[1]
 build = repo.parent / "build"
 os.environ["CPU_BUILD"] = str(build)
-from install_cpu import app, ver, helper
+from install_cpu import app, ver, helper, build_identity
 
 
 def run(cwd, *args, **kwargs):
@@ -31,11 +31,17 @@ def main():
     binary = build / "target/release/unsloth-studio.exe"
     src = repo if tag == base else build / ("source-" + tag)
     marker = build / ("built-" + tag)
+    patch = subprocess.check_output(
+        ["git", "diff", "--binary", base, "--", "studio/backend", "studio/frontend", "studio/src-tauri"], cwd=repo
+    )
+    if not patch:
+        raise RuntimeError("Missing monitor changes")
     if (
         "--rebuild" in sys.argv
         or not binary.exists()
         or ver(binary) != release
-        or (tag != base and not marker.exists())
+        or not marker.exists()
+        or marker.read_text().strip() != build_identity(binary, tag, patch)
     ):
         if tag != base:
             if src.exists():
@@ -53,11 +59,6 @@ def main():
                 "https://github.com/unslothai/unsloth.git",
                 src,
             )
-            patch = subprocess.check_output(
-                ["git", "diff", base, "HEAD", "--", "studio/backend", "studio/frontend"], cwd=repo
-            )
-            if not patch:
-                raise RuntimeError("Missing monitor changes")
             run(src, "git", "apply", "--check", "-", input=patch)
             run(src, "git", "apply", "-", input=patch)
         os.environ.update(
@@ -82,12 +83,12 @@ def main():
             "node",
             "--experimental-strip-types",
             "--test",
-            "tests/monitor-details.test.ts",
+            *sorted((front / "tests").glob("monitor-*.test.ts")),
             *sorted((front / "tests").glob("floating-monitor*.test.ts")),
         )
         run(front, "node", npm, "run", "build")
         run(src / "studio/src-tauri", "cargo", "build", "--locked", "--release", "-j", "10")
-        marker.write_text(release)
+        marker.write_text(build_identity(binary, tag, patch))
     os.environ["CPU_REPO"] = str(src)
     run(repo, sys.executable, "-B", here / "test_cpu.py")
     run(repo, sys.executable, "-B", here / "install_cpu.py", *sys.argv[1:])
