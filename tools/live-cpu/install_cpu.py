@@ -61,11 +61,18 @@ def install():
                 previous = package / "previous" / target.name
                 allowed = previous.exists() and previous.read_bytes() == target.read_bytes()
                 if not allowed and release == "0.1.939-beta":
-                    known = subprocess.check_output([
-                        "git", "-C", str(root), "show",
-                        "f4f4699276ee4e64a04119d3fb653b7d0b6e669a:studio/backend/" + rel,
-                    ])
-                    allowed = norm(known) == norm(target.read_bytes())
+                    # Accept only byte-identical backend files from known prior Desktop builds.
+                    for revision in (
+                        "6babe89d357479a1178f435840415e7d218d5e69",
+                        "f4f4699276ee4e64a04119d3fb653b7d0b6e669a",
+                    ):
+                        known = subprocess.run(
+                            ["git", "-C", str(root), "show", revision + ":studio/backend/" + rel],
+                            capture_output=True,
+                        )
+                        if known.returncode == 0 and norm(known.stdout) == norm(target.read_bytes()):
+                            allowed = True
+                            break
                 if not allowed:
                     raise RuntimeError("Unexpected local changes: " + rel)
         files[target] = src
