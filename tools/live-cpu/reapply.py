@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import json
+import tempfile
 from pathlib import Path
 from importlib.metadata import version
 
@@ -57,6 +58,11 @@ def main():
     binary = build / "target/release/unsloth-studio.exe"
     src = repo if tag == base else build / ("source-" + tag)
     marker = build / ("built-" + tag)
+    source_pointer = build / ("built-source-" + tag)
+    if tag != base and source_pointer.is_file():
+        name = source_pointer.read_text().strip()
+        if re.fullmatch("source-" + re.escape(tag) + "-[a-z0-9_]+", name):
+            src = build / name / "checkout"
     patch = subprocess.check_output(
         ["git", "diff", "--binary", base, "--", "studio/backend", "studio/frontend", "studio/src-tauri"], cwd=repo
     )
@@ -64,16 +70,16 @@ def main():
         raise RuntimeError("Missing monitor changes")
     if (
         "--rebuild" in sys.argv
+        or not src.is_dir()
         or not binary.exists()
         or ver(binary) != release
         or not marker.exists()
         or marker.read_text().strip() != build_identity(binary, tag, patch)
     ):
         if tag != base:
-            if src.exists():
-                raise RuntimeError(
-                    "Preserve and move the previous source directory before rebuilding: " + str(src)
-                )
+            # A failed clone or interrupted build may contain user edits.
+            # Only publish the new checkout after a successful release build.
+            src = Path(tempfile.mkdtemp(prefix="source-" + tag + "-", dir=build)) / "checkout"
             run(
                 build,
                 "git",
@@ -113,6 +119,8 @@ def main():
         )
         run(front, "node", npm, "run", "build")
         run(src / "studio/src-tauri", "cargo", "build", "--locked", "--release", "-j", "10")
+        if tag != base:
+            source_pointer.write_text(src.parent.name)
         marker.write_text(build_identity(binary, tag, patch))
     os.environ["CPU_REPO"] = str(src)
     run(repo, sys.executable, "-B", here / "test_cpu.py")

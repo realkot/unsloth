@@ -49,5 +49,40 @@ class Reapply(unittest.TestCase):
             self.assertEqual((root / "meter").read_bytes(), b"old\n")
 
 
+    def test_interrupted_rebuild_does_not_block_retry_or_reuse_foreign_files(self):
+        import reapply
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            tag = "v0.1.940-beta"
+            (root / "CpuReader.exe").touch()
+            clones = []
+
+            def simulate(cwd, *args, **kwargs):
+                if args[:2] == ("git", "clone"):
+                    path = Path(args[-1])
+                    path.mkdir(parents=True)
+                    clones.append(path)
+                    (path / "local-copy").write_text("keep")
+                else:
+                    raise RuntimeError("interrupted build")
+
+            with (
+                patch.object(reapply, "build", root),
+                patch.object(reapply, "helper", root),
+                patch.object(reapply, "ver", return_value=tag[1:]),
+                patch.object(reapply, "run", side_effect=simulate),
+                patch.object(reapply, "apply_patch"),
+                patch.object(reapply.subprocess, "check_output", return_value=b"fixture"),
+                patch.object(reapply, "version", return_value="1"),
+            ):
+                for _ in range(2):
+                    with self.assertRaisesRegex(RuntimeError, "interrupted build"):
+                        reapply.main()
+                self.assertEqual(len(set(clones)), 2)
+                self.assertEqual((clones[0] / "local-copy").read_text(), "keep")
+
+
 if __name__ == "__main__":
     unittest.main()
