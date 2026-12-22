@@ -13,7 +13,40 @@ here = Path(__file__).resolve().parent
 repo = here.parents[1]
 build = repo.parent / "build"
 os.environ["CPU_BUILD"] = str(build)
-from install_cpu import app, ver, helper, build_identity
+from install_cpu import BACKEND, app, ver, helper, build_identity
+
+# Keep the release delta independent of upstream merges on cpu-live-monitor.
+# Bump this pair together when publishing a newly tested Desktop patch.
+BASE = "v0.1.939-beta"
+RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
+
+
+def release_patch(base=BASE, revision=RELEASE_SOURCE):
+    return subprocess.check_output(
+        ["git", "diff", "--binary", base, revision, "--",
+         "studio/backend", "studio/frontend", "studio/src-tauri"], cwd=repo,
+    )
+
+
+def install_from(src, original_repo):
+    os.environ["CPU_REPO"] = str(src)
+    os.environ["CPU_ORIGINAL_REPO"] = str(original_repo)
+    run(repo, sys.executable, "-B", here / "test_cpu.py")
+    run(repo, sys.executable, "-B", here / "install_cpu.py", *sys.argv[1:])
+
+
+def install_snapshot():
+    # A cached pre-merge executable needs its matching backend, never main.
+    with tempfile.TemporaryDirectory(dir=build, prefix="backend-") as temp:
+        src = Path(temp)
+        for rel in BACKEND:
+            target = src / "studio/backend" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = subprocess.check_output(
+                ["git", "show", RELEASE_SOURCE + ":studio/backend/" + rel], cwd=repo
+            )
+            target.write_bytes(data)
+        install_from(src, repo)
 
 
 def run(cwd, *args, **kwargs):
@@ -53,45 +86,43 @@ def main():
     os.environ["CPU_VERSION"] = release
     if not (helper / "CpuReader.exe").exists():
         raise RuntimeError("Install CpuReader first")
-    base = "v0.1.939-beta"
     tag = "v" + release
     binary = build / "target/release/unsloth-studio.exe"
-    src = repo if tag == base else build / ("source-" + tag)
+    src = build / ("source-" + tag)
     marker = build / ("built-" + tag)
     source_pointer = build / ("built-source-" + tag)
-    if tag != base and source_pointer.is_file():
+    if tag != BASE and source_pointer.is_file():
         name = source_pointer.read_text().strip()
         if re.fullmatch("source-" + re.escape(tag) + "-[a-z0-9_]+", name):
             src = build / name / "checkout"
-    patch = subprocess.check_output(
-        ["git", "diff", "--binary", base, "--", "studio/backend", "studio/frontend", "studio/src-tauri"], cwd=repo
-    )
+    patch = release_patch()
     if not patch:
         raise RuntimeError("Missing monitor changes")
     if (
         "--rebuild" in sys.argv
-        or not src.is_dir()
+        or (tag != BASE and not src.is_dir())
         or not binary.exists()
         or ver(binary) != release
         or not marker.exists()
         or marker.read_text().strip() != build_identity(binary, tag, patch)
     ):
-        if tag != base:
-            # A failed clone or interrupted build may contain user edits.
-            # Only publish the new checkout after a successful release build.
-            src = Path(tempfile.mkdtemp(prefix="source-" + tag + "-", dir=build)) / "checkout"
-            run(
-                build,
-                "git",
-                "clone",
-                "--depth",
-                "1",
-                "--branch",
-                tag,
-                "https://github.com/unslothai/unsloth.git",
-                src,
-            )
-            apply_patch(src, patch)
+        if "--check" in sys.argv:
+            raise RuntimeError("Desktop rebuild required. Run Reapply.cmd without --check.")
+        # A failed clone or interrupted build may contain user edits.
+        # Only publish the new checkout after a successful release build.
+        src = Path(tempfile.mkdtemp(prefix="source-" + tag + "-", dir=build)) / "checkout"
+        run(
+            build,
+            "git",
+            "clone",
+            "--depth",
+            "1",
+            "--branch",
+            tag,
+            "https://github.com/unslothai/unsloth.git",
+            src,
+        )
+        apply_patch(src, patch)
         os.environ.update(
             TEMP=str(build),
             TMP=str(build),
@@ -119,12 +150,13 @@ def main():
         )
         run(front, "node", npm, "run", "build")
         run(src / "studio/src-tauri", "cargo", "build", "--locked", "--release", "-j", "10")
-        if tag != base:
+        if tag != BASE:
             source_pointer.write_text(src.parent.name)
         marker.write_text(build_identity(binary, tag, patch))
-    os.environ["CPU_REPO"] = str(src)
-    run(repo, sys.executable, "-B", here / "test_cpu.py")
-    run(repo, sys.executable, "-B", here / "install_cpu.py", *sys.argv[1:])
+    if tag == BASE:
+        install_snapshot()
+    else:
+        install_from(src, src)
 
 
 if __name__ == "__main__":

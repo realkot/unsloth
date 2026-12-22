@@ -48,14 +48,17 @@ def install():
     release = ver(app)
     if release != ver(built) or release != os.environ["CPU_VERSION"]:
         raise RuntimeError("Build does not match installed release")
+    original_repo = Path(os.environ.get("CPU_ORIGINAL_REPO", root))
     files = {app: built}
+    changes = {app: built} if app.read_bytes() != built.read_bytes() else {}
     for rel in BACKEND:
         target = studio / "backend" / rel
         src = root / "studio/backend" / rel
         ast.parse(src.read_bytes())
         if norm(target.read_bytes()) != norm(src.read_bytes()):
+            changes[target] = src
             original = subprocess.check_output(
-                ["git", "-C", str(root), "show", "v" + release + ":studio/backend/" + rel]
+                ["git", "-C", str(original_repo), "show", "v" + release + ":studio/backend/" + rel]
             )
             if norm(target.read_bytes()) != norm(original):
                 previous = package / "previous" / target.name
@@ -68,7 +71,7 @@ def install():
                         "f4f4699276ee4e64a04119d3fb653b7d0b6e669a",
                     ):
                         known = subprocess.run(
-                            ["git", "-C", str(root), "show", revision + ":studio/backend/" + rel],
+                            ["git", "-C", str(original_repo), "show", revision + ":studio/backend/" + rel],
                             capture_output=True,
                         )
                         if known.returncode == 0 and norm(known.stdout) == norm(target.read_bytes()):
@@ -77,7 +80,6 @@ def install():
                 if not allowed:
                     raise RuntimeError("Unexpected local changes: " + rel)
         files[target] = src
-    changes = {p: s for p, s in files.items() if p.read_bytes() != s.read_bytes()}
     if not changes:
         print("Already applied")
         return

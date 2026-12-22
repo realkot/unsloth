@@ -49,6 +49,54 @@ class Reapply(unittest.TestCase):
             self.assertEqual((root / "meter").read_bytes(), b"old\n")
 
 
+    def test_check_does_not_start_a_build_or_touch_another_checkout(self):
+        import reapply
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            (root / "CpuReader.exe").touch()
+            with (
+                patch.object(reapply, "build", root),
+                patch.object(reapply, "helper", root),
+                patch.object(reapply, "ver", return_value="0.1.939-beta"),
+                patch.object(reapply.sys, "argv", ["reapply.py", "--check"]),
+                patch.object(reapply, "run") as run,
+                patch.object(reapply, "version", return_value="1"),
+                patch.object(reapply.subprocess, "check_output", return_value=b"fixture"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "rebuild required"):
+                    reapply.main()
+                run.assert_not_called()
+                self.assertEqual(list(root.iterdir()), [root / "CpuReader.exe"])
+
+    def test_patch_uses_a_release_snapshot_even_after_an_upstream_merge(self):
+        import subprocess
+        import reapply
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root)
+
+            git("init", "--quiet")
+            git("config", "core.autocrlf", "false")
+            folder = root / "studio/backend"
+            folder.mkdir(parents=True)
+            file = folder / "main.py"
+            file.write_bytes(b"old\n")
+            git("add", ".")
+            base = git("write-tree").decode().strip()
+            file.write_bytes(b"patch\n")
+            git("add", ".")
+            fixed = git("write-tree").decode().strip()
+            file.write_bytes(b"unrelated upstream changes\n")
+            with patch.object(reapply, "repo", root):
+                patch_data = reapply.release_patch(base, fixed)
+            self.assertIn(b"+patch", patch_data)
+            self.assertNotIn(b"unrelated", patch_data)
+
     def test_interrupted_rebuild_does_not_block_retry_or_reuse_foreign_files(self):
         import reapply
         from unittest.mock import patch
