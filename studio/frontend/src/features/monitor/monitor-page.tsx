@@ -3,6 +3,7 @@
 
 import { EnergyCard } from "./electricity-ui";
 import {
+  cpuSensorLabel,
   formatGiB,
   formatTemperature,
   temperatureLevel,
@@ -496,7 +497,7 @@ function CpuCard({
   windowMs: number;
 }): ReactElement {
   const temperatureUnit = useTemperatureUnit();
-  const temperature = samples.at(-1)?.cpuTempC;
+  const latestCpu = samples.at(-1);
   const usage = system?.cpu?.usage_percent ?? null;
   const cores = counters?.cpu.per_core_percent ?? null;
   const load = counters?.cpu.load_average;
@@ -521,9 +522,7 @@ function CpuCard({
       title="CPU"
       badge={
         [
-          temperature != null
-            ? formatTemperature(temperature, temperatureUnit)
-            : null,
+          cpuSensorLabel(latestCpu?.cpuTempC, latestCpu?.cpuPowerW, temperatureUnit),
           load ? `load ${load[0].toFixed(2)}` : null,
         ]
           .filter(Boolean)
