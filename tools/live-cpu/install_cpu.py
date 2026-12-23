@@ -32,7 +32,8 @@ def norm(b):
     return b.replace(b"\r\n", b"\n")
 
 
-BACKEND = ("main.py", "routes/system_live.py", "routes/inference.py", "core/inference/api_monitor.py")
+NEW_BACKEND = "utils/gpu_power.py"
+BACKEND = ("main.py", "routes/system_live.py", "routes/inference.py", "core/inference/api_monitor.py", NEW_BACKEND)
 
 
 def build_identity(binary, tag, patch):
@@ -55,6 +56,13 @@ def install():
         target = studio / "backend" / rel
         src = root / "studio/backend" / rel
         ast.parse(src.read_bytes())
+        if rel == NEW_BACKEND:
+            if target.is_symlink() or (target.exists() and norm(target.read_bytes()) != norm(src.read_bytes())):
+                raise RuntimeError("Unexpected local changes: " + rel)
+            if not target.exists():
+                changes[target] = src
+            files[target] = src
+            continue
         if norm(target.read_bytes()) != norm(src.read_bytes()):
             changes[target] = src
             original = subprocess.check_output(
@@ -63,6 +71,11 @@ def install():
             if norm(target.read_bytes()) != norm(original):
                 previous = package / "previous" / target.name
                 allowed = previous.exists() and previous.read_bytes() == target.read_bytes()
+                # Known pre-history release of the meter on the 940 Desktop tag.
+                if not allowed and release == "0.1.940-beta" and rel == "main.py":
+                    allowed = hashlib.sha256(norm(target.read_bytes())).hexdigest() == (
+                        "08a9daa256b7efe8b1146b747ec706d5820b75f5c6b2c01b9c9f270aac5bab19"
+                    )
                 if not allowed and release == "0.1.939-beta":
                     # Accept only byte-identical backend files from known prior Desktop builds.
                     for revision in (
@@ -102,23 +115,53 @@ def install():
     )
     backup.mkdir(parents=True)
     for dst in files:
-        shutil.copy2(dst, backup / dst.name)
+        if dst.exists():
+            shutil.copy2(dst, backup / dst.name)
+        elif dst == studio / "backend" / NEW_BACKEND:
+            (backup / "gpu_power.py.absent").touch()
+        else:
+            raise RuntimeError("Missing installation file: " + dst.name)
+    apply_files(changes, backup)
+    print("Installed", release, "backups", backup)
+
+
+def apply_files(changes, backup):
     done = []
     try:
         for dst, src in changes.items():
             tmp = dst.with_suffix(dst.suffix + ".lhm-new")
-            shutil.copyfile(src, tmp)
-            if dst.read_bytes() != (backup / dst.name).read_bytes():
-                raise RuntimeError("Installation changed")
-            os.replace(tmp, dst)
-            done.append(dst)
+            original = backup / dst.name
+            if not original.exists():
+                if not (backup / (dst.name + ".absent")).exists():
+                    raise RuntimeError("Missing rollback data")
+                with dst.open("xb") as out:
+                    done.append(dst)
+                    out.write(src.read_bytes())
+            else:
+                if dst.read_bytes() != original.read_bytes():
+                    raise RuntimeError("Installation changed")
+                with tmp.open("xb") as out:
+                    try:
+                        out.write(src.read_bytes())
+                    except BaseException:
+                        out.close()
+                        tmp.unlink()
+                        raise
+                try:
+                    os.replace(tmp, dst)
+                finally:
+                    tmp.unlink(missing_ok=True)
+                done.append(dst)
             if dst.read_bytes() != src.read_bytes():
                 raise RuntimeError("Verification failed: " + dst.name)
     except BaseException:
-        for dst in done:
-            shutil.copy2(backup / dst.name, dst)
+        for dst in reversed(done):
+            original = backup / dst.name
+            if original.exists():
+                shutil.copy2(original, dst)
+            else:
+                dst.unlink(missing_ok=True)
         raise
-    print("Installed", release, "backups", backup)
 
 
 if __name__ == "__main__":

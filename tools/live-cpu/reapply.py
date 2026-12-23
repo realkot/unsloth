@@ -13,12 +13,13 @@ here = Path(__file__).resolve().parent
 repo = here.parents[1]
 build = repo.parent / "build"
 os.environ["CPU_BUILD"] = str(build)
-from install_cpu import BACKEND, app, ver, helper, build_identity
+from install_cpu import app, ver, helper, build_identity
 
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
 # Each pair describes an upstream tree and its corresponding Desktop changes.
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
+POWER_SOURCE = "fa1feabe4668078314c73156d6fbe8c77927e4bc"
 PANEL_BASE = "9d1e45d10c673df962682fd3bfe253c49ee0a7da"
 PANEL_SOURCE = "6b793363b764a46de3e405720e109444cd4993f5"
 
@@ -43,20 +44,6 @@ def install_from(src, original_repo):
     os.environ["CPU_ORIGINAL_REPO"] = str(original_repo)
     run(repo, sys.executable, "-B", here / "test_cpu.py")
     run(repo, sys.executable, "-B", here / "install_cpu.py", *sys.argv[1:])
-
-
-def install_snapshot():
-    # A cached pre-merge executable needs its matching backend, never main.
-    with tempfile.TemporaryDirectory(dir=build, prefix="backend-") as temp:
-        src = Path(temp)
-        for rel in BACKEND:
-            target = src / "studio/backend" / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            data = subprocess.check_output(
-                ["git", "show", RELEASE_SOURCE + ":studio/backend/" + rel], cwd=repo
-            )
-            target.write_bytes(data)
-        install_from(src, repo)
 
 
 def run(cwd, *args, **kwargs):
@@ -101,20 +88,22 @@ def main():
     src = build / ("source-" + tag)
     marker = build / ("built-" + tag)
     source_pointer = build / ("built-source-" + tag)
-    if tag != BASE and source_pointer.is_file():
+    if source_pointer.is_file():
         name = source_pointer.read_text().strip()
         if re.fullmatch("source-" + re.escape(tag) + "-[a-z0-9_]+", name):
             src = build / name / "checkout"
     patch = patch_for_source(src, tag)
-    if not patch:
+    # The meter builds on either layout. Apply its patch after the monitor files exist.
+    power = release_patch(POWER_SOURCE + "^", POWER_SOURCE)
+    if not patch or not power:
         raise RuntimeError("Missing monitor changes")
     if (
         "--rebuild" in sys.argv
-        or (tag != BASE and not src.is_dir())
+        or not (src / "studio/backend/utils/gpu_power.py").is_file()
         or not binary.exists()
         or ver(binary) != release
         or not marker.exists()
-        or marker.read_text().strip() != build_identity(binary, tag, patch)
+        or marker.read_text().strip() != build_identity(binary, tag, patch + power)
     ):
         if "--check" in sys.argv:
             raise RuntimeError("Desktop rebuild required. Run Reapply.cmd without --check.")
@@ -136,6 +125,7 @@ def main():
         if not patch:
             raise RuntimeError("Missing monitor changes")
         apply_patch(src, patch)
+        apply_patch(src, power)
         os.environ.update(
             TEMP=str(build),
             TMP=str(build),
@@ -163,13 +153,9 @@ def main():
         )
         run(front, "node", npm, "run", "build")
         run(src / "studio/src-tauri", "cargo", "build", "--locked", "--release", "-j", "10")
-        if tag != BASE:
-            source_pointer.write_text(src.parent.name)
-        marker.write_text(build_identity(binary, tag, patch))
-    if tag == BASE:
-        install_snapshot()
-    else:
-        install_from(src, src)
+        source_pointer.write_text(src.parent.name)
+        marker.write_text(build_identity(binary, tag, patch + power))
+    install_from(src, src)
 
 
 if __name__ == "__main__":

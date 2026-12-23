@@ -8,6 +8,27 @@ import install_cpu
 
 
 class Reapply(unittest.TestCase):
+    def test_driver_module_is_rolled_back_and_never_replaces_an_unknown_file(self):
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            backup = root / "backup"
+            backup.mkdir()
+            new = root / "gpu_power.py"
+            (backup / "gpu_power.py.absent").touch()
+            src = root / "new"
+            src.write_bytes(b"added")
+            main = root / "main.py"
+            main.write_bytes(b"old")
+            (backup / main.name).write_bytes(b"old")
+            with self.assertRaises(RuntimeError):
+                install_cpu.apply_files({main: src, new: src, root / "unknown": src}, backup)
+            self.assertEqual(main.read_bytes(), b"old")
+            self.assertFalse(new.exists())
+            new.write_bytes(b"other")
+            with self.assertRaises(FileExistsError):
+                install_cpu.apply_files({new: src}, backup)
+            self.assertEqual(new.read_bytes(), b"other")
+
     def test_build_identity_changes_with_patch_and_executable(self):
         with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
             path = Path(temp) / "fixture"
