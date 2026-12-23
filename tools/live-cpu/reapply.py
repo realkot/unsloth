@@ -19,7 +19,8 @@ from install_cpu import app, ver, helper, build_identity
 # Each pair describes an upstream tree and its corresponding Desktop changes.
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
-POWER_SOURCE = "fa1feabe4668078314c73156d6fbe8c77927e4bc"
+POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"
+POWER_SOURCE = "fd624bdb1aa3e12d49788938f69d7465a9cd559c"
 PANEL_BASE = "9d1e45d10c673df962682fd3bfe253c49ee0a7da"
 PANEL_SOURCE = "6b793363b764a46de3e405720e109444cd4993f5"
 
@@ -94,7 +95,7 @@ def main():
             src = build / name / "checkout"
     patch = patch_for_source(src, tag)
     # The meter builds on either layout. Apply its patch after the monitor files exist.
-    power = release_patch(POWER_SOURCE + "^", POWER_SOURCE)
+    power = release_patch(POWER_BASE, POWER_SOURCE)
     if not patch or not power:
         raise RuntimeError("Missing monitor changes")
     if (
