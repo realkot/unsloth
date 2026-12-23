@@ -21,6 +21,7 @@ BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
 POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"
 POWER_SOURCE = "fd624bdb1aa3e12d49788938f69d7465a9cd559c"
+HISTORY_SOURCE = "f1561678dc57902dade672685a456b667d35d40e"
 PANEL_BASE = "9d1e45d10c673df962682fd3bfe253c49ee0a7da"
 PANEL_SOURCE = "6b793363b764a46de3e405720e109444cd4993f5"
 
@@ -96,7 +97,8 @@ def main():
     patch = patch_for_source(src, tag)
     # The meter builds on either layout. Apply its patch after the monitor files exist.
     power = release_patch(POWER_BASE, POWER_SOURCE)
-    if not patch or not power:
+    history = release_patch(POWER_SOURCE, HISTORY_SOURCE)
+    if not patch or not power or not history:
         raise RuntimeError("Missing monitor changes")
     if (
         "--rebuild" in sys.argv
@@ -104,7 +106,7 @@ def main():
         or not binary.exists()
         or ver(binary) != release
         or not marker.exists()
-        or marker.read_text().strip() != build_identity(binary, tag, patch + power)
+        or marker.read_text().strip() != build_identity(binary, tag, patch + power + history)
     ):
         if "--check" in sys.argv:
             raise RuntimeError("Desktop rebuild required. Run Reapply.cmd without --check.")
@@ -127,6 +129,7 @@ def main():
             raise RuntimeError("Missing monitor changes")
         apply_patch(src, patch)
         apply_patch(src, power)
+        apply_patch(src, history)
         os.environ.update(
             TEMP=str(build),
             TMP=str(build),
@@ -155,7 +158,7 @@ def main():
         run(front, "node", npm, "run", "build")
         run(src / "studio/src-tauri", "cargo", "build", "--locked", "--release", "-j", "10")
         source_pointer.write_text(src.parent.name)
-        marker.write_text(build_identity(binary, tag, patch + power))
+        marker.write_text(build_identity(binary, tag, patch + power + history))
     install_from(src, src)
 
 

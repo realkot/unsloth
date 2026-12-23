@@ -44,6 +44,15 @@ def build_identity(binary, tag, patch):
     return digest.hexdigest()
 
 
+def known_power_backend(release, name, data):
+    # Only the two files replaced by the CPU history update on this release.
+    previous = {
+        "main.py": "8a561d10ebb71d1d07917aea2cf4f4d7426655218f6a2f06456c6b278202e3df",
+        "routes/system_live.py": "a5b00232417d17e89e95fb561963e4e387f693a4b5dd8b7a293bed7d71e82f24",
+    }
+    return release == "0.1.941-beta" and hashlib.sha256(norm(data)).hexdigest() == previous.get(name)
+
+
 def install():
     built = package / "target/release/unsloth-studio.exe"
     release = ver(app)
@@ -71,6 +80,8 @@ def install():
             if norm(target.read_bytes()) != norm(original):
                 previous = package / "previous" / target.name
                 allowed = previous.exists() and previous.read_bytes() == target.read_bytes()
+                if not allowed:
+                    allowed = known_power_backend(release, rel, target.read_bytes())
                 # Known pre-history release of the meter on the 940 Desktop tag.
                 if not allowed and release == "0.1.940-beta" and rel == "main.py":
                     allowed = hashlib.sha256(norm(target.read_bytes())).hexdigest() == (
