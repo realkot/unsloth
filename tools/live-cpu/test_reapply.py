@@ -97,6 +97,24 @@ class Reapply(unittest.TestCase):
             self.assertIn(b"+patch", patch_data)
             self.assertNotIn(b"unrelated", patch_data)
 
+    def test_patch_tracks_the_monitor_layout_in_the_target_release(self):
+        import reapply
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            page = root / "studio/frontend/src/features/monitor/monitor-page.tsx"
+            page.parent.mkdir(parents=True)
+            with patch.object(reapply, "release_patch", side_effect=[b"old", b"new", b"base"]) as diff:
+                page.write_bytes(b"export function MonitorPage() {}\r\n")
+                self.assertEqual(reapply.patch_for_source(root, "v0.1.940-beta"), b"old")
+                diff.assert_called_with()
+                page.write_bytes(b"export function useMonitorCards(view, paused) {}\r\n")
+                self.assertEqual(reapply.patch_for_source(root, "vNext"), b"new")
+                diff.assert_called_with(reapply.PANEL_BASE, reapply.PANEL_SOURCE)
+                self.assertEqual(reapply.patch_for_source(root, reapply.BASE), b"base")
+                diff.assert_called_with()
+
     def test_interrupted_rebuild_does_not_block_retry_or_reuse_foreign_files(self):
         import reapply
         from unittest.mock import patch

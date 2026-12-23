@@ -16,9 +16,19 @@ os.environ["CPU_BUILD"] = str(build)
 from install_cpu import BACKEND, app, ver, helper, build_identity
 
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
-# Bump this pair together when publishing a newly tested Desktop patch.
+# Each pair describes an upstream tree and its corresponding Desktop changes.
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
+PANEL_BASE = "9d1e45d10c673df962682fd3bfe253c49ee0a7da"
+PANEL_SOURCE = "6b793363b764a46de3e405720e109444cd4993f5"
+
+
+def patch_for_source(src, tag):
+    """Use the monitor structure of the release, including a cached checkout."""
+    page = src / "studio/frontend/src/features/monitor/monitor-page.tsx"
+    if tag != BASE and page.is_file() and b"export function useMonitorCards(" in page.read_bytes():
+        return release_patch(PANEL_BASE, PANEL_SOURCE)
+    return release_patch()
 
 
 def release_patch(base=BASE, revision=RELEASE_SOURCE):
@@ -95,7 +105,7 @@ def main():
         name = source_pointer.read_text().strip()
         if re.fullmatch("source-" + re.escape(tag) + "-[a-z0-9_]+", name):
             src = build / name / "checkout"
-    patch = release_patch()
+    patch = patch_for_source(src, tag)
     if not patch:
         raise RuntimeError("Missing monitor changes")
     if (
@@ -122,6 +132,9 @@ def main():
             "https://github.com/unslothai/unsloth.git",
             src,
         )
+        patch = patch_for_source(src, tag)
+        if not patch:
+            raise RuntimeError("Missing monitor changes")
         apply_patch(src, patch)
         os.environ.update(
             TEMP=str(build),
