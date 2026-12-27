@@ -60,12 +60,18 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
     p = s.plan;
   const [period, setPeriod] = useState("Session");
   const open = () => useSettingsDialogStore.getState().openDialog("resources");
+  const server = s.source === "server";
   if (!p.enabled)
     return compact ? null : (
       <div className="flex h-full flex-wrap items-center justify-between gap-3 rounded-2xl bg-card p-5 text-sm @max-5xl/monitor:p-3 @max-5xl/monitor:text-ui-12">
         <div>
           <strong>{t("electricity.title")}</strong>
-          <p className="text-muted-foreground">{t("electricity.track")}</p>
+          <p className="text-muted-foreground">
+            {s.error === "import" ? t("electricity.importError")
+              : s.error ? t(s.source === "legacy" ? "electricity.storage" : "electricity.serverError")
+              : s.source === "checking" ? t("common.loading")
+              : t(server ? "electricity.serverTrack" : "electricity.track")}
+          </p>
         </div>
         <button type="button" className={button} onClick={open}>
           {t("electricity.setup")}
@@ -73,9 +79,9 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
       </div>
     );
   const now = Date.now(),
-    sum = total(s.history, period, s.session, now);
-  const w = s.sample && now - s.sample.t < 15000 ? watts(p, s.sample) : null,
-    rate = price(p, now);
+    sum = s.totals?.[period] ?? total(s.history, period, s.session, now);
+  const w = s.sample && (server || now - s.sample.t < 15000) ? watts(p, s.sample) : null,
+    rate = server ? s.rate ?? null : price(p, now);
   const money = (n: number | null) => amount(n, p.currency);
   const current = w == null ? "—" : w.toFixed(1) + " W";
   const cost = sum.seconds ? money(sum.cost) : "—";
@@ -87,7 +93,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const partial = sum.unpriced > 0 || sum.missing > 0;
   const hourly = money(w != null && rate != null ? (w * rate) / 1000 : null);
   const message = s.error
-    ? t("electricity.storage")
+    ? t(server ? "electricity.serverError" : "electricity.storage")
     : s.backupFailed ? t("electricity.backup")
     : !s.tracking
       ? t("electricity.other")
@@ -224,6 +230,26 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
 }
 export function ElectricitySettings() {
   const t = useT();
+  const source = usePower((s) => s.source);
+  const error = usePower((s) => s.error);
+  if (source === "checking")
+    return (
+      <p className="py-3 text-sm text-muted-foreground" role="status">
+        {error === "import" ? t("electricity.importError")
+          : error ? t("electricity.serverError") : t("common.loading")}
+      </p>
+    );
+  return <ElectricityForm server={source === "server"} />;
+}
+
+function ElectricityForm({ server }: { server: boolean }) {
+  const t = useT();
+  const timezone = usePower((s) => s.timezone);
+  const today = usePower((s) => s.today);
+  const storageError = t(server ? "electricity.serverError" : "electricity.storage");
+  const schedule = server
+    ? t("electricity.serverSchedule") + " · " + timezone
+    : t("electricity.schedule");
   const backupFailed = usePower(s=>s.backupFailed);
   const revision = usePower((s) => s.revision);
   const [expected, expect] = useState(revision);
@@ -232,8 +258,8 @@ export function ElectricitySettings() {
     err = usePower((s) => s.error);
   const [p, set] = useState<Plan>(current),
     [note, show] = useState(""),
-    [from, start] = useState(day(Date.now())),
-    [to, end] = useState(day(Date.now())),
+    [from, start] = useState(() => today ?? day(Date.now())),
+    [to, end] = useState(() => today ?? day(Date.now())),
     [pending, ask] = useState<string | null>(null);
   function setTime(i: number, start: string) {
     patch({slots: p.slots.map((slot,j) => i === j ? {...slot,start} : slot)});
@@ -278,7 +304,8 @@ export function ElectricitySettings() {
           ? t("electricity.changed")
           : e instanceof Error && e.message === "currency"
             ? t("electricity.exchange")
-            : t("electricity.storage"),
+            : e instanceof Error && e.message === "invalid"
+              ? t("electricity.invalid") : storageError,
       );
     } finally {
       savingNow(false);
@@ -302,7 +329,8 @@ export function ElectricitySettings() {
           ? t("electricity.changed")
           : e instanceof Error && e.message === "currency"
             ? t("electricity.exchange")
-            : t("electricity.storage"),
+            : e instanceof Error && e.message === "invalid"
+              ? t("electricity.invalid") : storageError,
       );
     } finally {
       savingNow(false);
@@ -319,9 +347,9 @@ export function ElectricitySettings() {
           checked={p.enabled}
           onChange={(e) => patch({ enabled: e.target.checked })}
         />
-        {t("electricity.track")}
+        {t(server ? "electricity.serverTrack" : "electricity.track")}
       </label>
-      <p className="text-xs text-muted-foreground">{t("electricity.hint")}</p>
+      <p className="text-xs text-muted-foreground">{t(server ? "electricity.serverHint" : "electricity.hint")}</p>
       <div className="energy-meter grid items-end gap-3">
         <label className="grid min-w-0 gap-1">
           {t("electricity.meter")}
@@ -457,7 +485,7 @@ export function ElectricitySettings() {
           </div>
         ))}
       </div>
-      <strong className="mb-2 block">{t("electricity.schedule")} (HH:MM)</strong>
+      <strong className="mb-2 block [overflow-wrap:anywhere]">{schedule} (HH:MM)</strong>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} aria-pressed={!ranges}
           disabled={!!ranges && !parsed?.slots}
@@ -612,7 +640,7 @@ export function ElectricitySettings() {
                   aria-label={
                     t("electricity.remove") +
                     " · " +
-                    t("electricity.schedule") +
+                    schedule +
                     " " +
                     (i + 1)
                   }
@@ -700,7 +728,7 @@ export function ElectricitySettings() {
           </button>
         </div>
       )}
-      <p role="status">{err ? t("electricity.storage") : backupFailed ? t("electricity.backup") : note}</p>
+      <p role="status">{err ? storageError : backupFailed ? t("electricity.backup") : note}</p>
     </fieldset>
   );
 }

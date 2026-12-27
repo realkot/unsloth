@@ -26,9 +26,36 @@ import {TooltipProvider} from "./src/components/ui/tooltip";
 import {SettingsDialog} from "./src/features/settings/settings-dialog";
 import {useSettingsDialogStore} from "./src/features/settings/stores/settings-dialog-store";
 import {usePower,EnergyCollector,changePlan} from "./src/features/monitor/energy-collector";
-import {initial,preset,addZone} from "./src/features/monitor/electricity";
+import {EnergyCard} from "./src/features/monitor/electricity-ui";
+import {initial,preset,addZone,empty,book} from "./src/features/monitor/electricity";
 import "./src/index.css";
-if(location.search.includes("sampler")) {
+if(location.search.includes("server")) {
+  let sampled = false;
+  const stats={...empty(),seconds:3600,kwh:1,cost:12.34};
+  window.fetch=async input=>{
+    const url=new URL(input.url??input,location.href);
+    if(url.pathname !== "/api/energy") {sampled=true;return new Response("",{status:500});}
+    return Response.json({
+      initialized:true,canImport:false,revision:1,session:"test",history:book(),
+      plan:{...initial,enabled:true,currency:"USD",rates:["1"]},
+      totals:{Session:stats,Today:stats,Month:stats,"All time":stats,Generation:stats},
+      busy:false,error:false,sample:{cpu:null,gpu:100,t:1000},
+      rate:4,timezone:"Europe/Moscow",today:"2026-03-01",
+    });
+  };
+  createRoot(document.querySelector("#root")).render(<><EnergyCollector/><EnergyCard/></>);
+  let tries=0;
+  const timer=setInterval(()=>{
+    // Deliberately divergent client clock, price and empty local history.
+    const text=document.querySelector("#root").innerText.replaceAll(",",".");
+    if(text.includes("100.0 W")&&text.includes("12.34 $")&&text.includes("0.40 $")&&!sampled) {
+      document.title="server";
+    } else if(++tries<60)return;
+    else document.title="failed";
+    clearInterval(timer);
+    navigator.sendBeacon("/settled");
+  },50);
+} else if(location.search.includes("sampler")) {
   const view=createRoot(document.querySelector("#root"));
   usePower.subscribe(s=>{
     if (s.error || (s.tracking && s.sample?.gpu === 75)) {
@@ -38,7 +65,8 @@ if(location.search.includes("sampler")) {
   });
   changePlan({...initial,enabled:true},0).then(()=>view.render(<EnergyCollector/>));
 } else {
-usePower.setState({plan:addZone({...initial,enabled:true,rates:["8.50","9.25","11.00"],slots:preset(3)})});
+usePower.setState({source:location.search.includes("edit")?"legacy":"server",
+  timezone:"America/Argentina/ComodRivadavia",plan:addZone({...initial,enabled:true,rates:["8.50","9.25","11.00"],slots:preset(3)})});
 useSettingsDialogStore.getState().openDialog("resources");
 const route=createRootRoute({component:()=> <TooltipProvider><SettingsDialog/></TooltipProvider>});
 const router=createRouter({routeTree:route,history:createMemoryHistory({initialEntries:["/"]})});
@@ -50,6 +78,7 @@ const page = `<!doctype html><html class="dark"><meta charset=utf-8><meta name="
 // intentionally stays in warmup longer than the fixture timeout.
 window.fetch=async input=>{
  const path=new URL(input.url??input,location.href).pathname;
+ if(path==="/api/energy")return new Response("",{status:404});
  if(location.search.includes("sampler")){
    if(path==="/api/system")return Response.json({gpu:{available:true,devices:[{power_draw_w:75}]}});
    if(path==="/api/inference/monitor/energy")return Response.json({
@@ -59,7 +88,7 @@ window.fetch=async input=>{
 };
 window.onerror=(msg)=>parent.postMessage({error:String(msg)},location.origin);
 let n=0;
-const poll=location.search.includes("sampler")?null:setInterval(()=>{
+const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
  const form=document.querySelector(".energy-form"),scroll=document.querySelector("[data-settings-main-scroll]");
  if(!form||!scroll){if(++n>80){clearInterval(poll);parent.postMessage({error:document.body.innerText.slice(0,200)||"no dialog"},location.origin)}return}
  clearInterval(poll);
@@ -101,8 +130,15 @@ const poll=location.search.includes("sampler")?null:setInterval(()=>{
  const box=rect(form),pane=rect(scroll),dialog=rect(document.querySelector('[role=dialog]'));
  const cuts=[...form.querySelectorAll('input,button,select,.energy-grid')].filter(x=>x.offsetWidth&&(x.scrollWidth>x.clientWidth+1||x.scrollHeight>x.clientHeight+1)).map(x=>x.outerHTML.slice(0,80));
  const button=document.querySelector('[data-testid="settings-tab-resources"]'),rail=rect(button.closest("nav")),tab=rect(button);
- const close=rect(scroll.previousElementSibling);const arrow=getComputedStyle(rows[0].querySelector("span"),"::before").content;
- const r={clear:close.bottom<=pane.top+1||close.right<=pane.left+1,arrow:(arrow==="none"&&getComputedStyle(form.querySelector(".energy-head")).display!=="none")||arrow.includes("\\u2192"),nav:tab.left>=rail.left-1&&tab.right<=rail.right+1,touch:matchMedia("(pointer:coarse)").matches,none:matchMedia("(pointer:none)").matches,w:innerWidth,h:innerHeight,rows:rows.length,outer:Math.round(dialog.left),left:Math.round(box.left-pane.left),right:Math.round(pane.right-box.right),overflow:scroll.scrollWidth-scroll.clientWidth,cuts,actions:new Set(rows.map(x=>rect(x.querySelector("button")).left)).size,min:Math.min(...[...form.querySelectorAll("button,select,input:not([type=checkbox])")].filter(x=>x.offsetWidth).map(x=>rect(x).height))};
+ // Older Desktop builds placed the close control inside main. The newer two-panel
+ // layout moves it next to main, with a back control above the scroll area.
+ const modern=scroll.closest("[data-energy-settings]").querySelector(":scope > button");
+ const close=rect(modern || scroll.previousElementSibling);
+ const back=scroll.previousElementSibling?.querySelector("button");
+ const nav=button.offsetWidth ? tab.left>=rail.left-1&&tab.right<=rail.right+1
+   : !!back?.offsetWidth && rect(back).right<=close.left+1;
+ const arrow=getComputedStyle(rows[0].querySelector("span"),"::before").content;
+ const r={clear:close.bottom<=pane.top+1||close.right<=pane.left+1,arrow:(arrow==="none"&&getComputedStyle(form.querySelector(".energy-head")).display!=="none")||arrow.includes("\\u2192"),nav,touch:matchMedia("(pointer:coarse)").matches,none:matchMedia("(pointer:none)").matches,w:innerWidth,h:innerHeight,rows:rows.length,outer:Math.round(dialog.left),left:Math.round(box.left-pane.left),right:Math.round(pane.right-box.right),overflow:scroll.scrollWidth-scroll.clientWidth,cuts,actions:new Set(rows.map(x=>rect(x.querySelector("button")).left)).size,min:Math.min(...[...form.querySelectorAll("button,select,input:not([type=checkbox])")].filter(x=>x.offsetWidth).map(x=>rect(x).height))};
  const heading=form.querySelector(":scope > strong");
  const presets=form.querySelector(".energy-presets");
  r.scheduleGap=rect(heading.nextElementSibling).top-rect(heading).bottom;
@@ -156,7 +192,7 @@ const server = createServer((req, res) => {
   if (url.pathname === "/test") {
     res.setHeader("Content-Type", "text/html");
     const html = page.replace("CSS", () => css);
-    res.end(url.search.includes("sampler")
+    res.end(/sampler|server/.test(url.search)
       ? html.replace("<body>", '<body><img alt="" src="/wait-for-sample">') : html);
     return;
   }
@@ -275,6 +311,10 @@ try {
           [...args, "--dump-dom", new URL("/test?sampler", url).href], options);
         assert.equal(smoke.stdout.match(/<title>(.*?)<\/title>/)?.[1], "sampling",
           "sampler must acquire a real browser lock");
+        const card = await run(process.env.CHROMIUM,
+          [...args, "--dump-dom", new URL("/test?server", url).href], options);
+        assert.equal(card.stdout.match(/<title>(.*?)<\/title>/)?.[1], "server",
+          "use server totals, freshness and tariff even when the browser clock disagrees");
       }
       const { stdout } = await run(
         process.env.CHROMIUM,

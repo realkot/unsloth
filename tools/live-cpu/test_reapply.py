@@ -8,6 +8,39 @@ import install_cpu
 
 
 class Reapply(unittest.TestCase):
+    def test_server_cache_includes_all_backend_modules(self):
+        import reapply
+
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            self.assertTrue(reapply.server_release("v0.1.942-beta"))
+            self.assertFalse(reapply.server_release("v0.1.941-beta"))
+            for name in install_cpu.BACKEND:
+                path = root / "studio/backend" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"old")
+            before = install_cpu.backend_identity(root)
+            for name in install_cpu.NEW_BACKEND:
+                path = root / "studio/backend" / name
+                path.write_bytes(b"change")
+                self.assertNotEqual(before, install_cpu.backend_identity(root))
+                path.write_bytes(b"old")
+
+    def test_rollback_all_new_modules(self):
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            backup = root / "backup"
+            backup.mkdir()
+            src = root / "fixture"
+            src.write_bytes(b"new")
+            additions = {root / Path(n).name: src for n in install_cpu.NEW_BACKEND}
+            for dst in additions:
+                (backup / (dst.name + ".absent")).touch()
+            with self.assertRaises(RuntimeError):
+                install_cpu.apply_files({**additions, root / "unknown": src}, backup)
+            self.assertFalse(any(f.exists() for f in additions))
+
+
     def test_previous_941_backend_only_accepts_the_exact_reviewed_file(self):
         for name in ("main.py", "routes/system_live.py"):
             data = b"unexpected edits"

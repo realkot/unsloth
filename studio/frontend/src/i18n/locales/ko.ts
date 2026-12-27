@@ -6,6 +6,12 @@ import type { en } from "./en.ts";
 
 export const ko = {
   electricity: {
+    serverTrack: "Studio 서버가 실행되는 동안 에너지 사용량 측정",
+    serverHint: "탭을 모두 닫아도 서버에서 약 3초마다 측정값을 저장합니다. 생성 비용을 계산하려면 API Monitor 로그가 필요합니다. CPU 전력 정보가 없으면 GPU를 선택하세요.",
+    serverSchedule: "일일 일정",
+    serverError: "통계를 사용할 수 없습니다. 연결과 서버 저장 공간을 확인하세요.",
+    importError: "가져오지 못했습니다. 브라우저의 사본은 변경되지 않았습니다.",
+    backup: "로컬에 저장했습니다. 이전 버전용 백업을 업데이트하지 못했습니다.",
     title: "전기 요금",
     setup: "요금 설정",
     track: "Studio가 열려 있을 때 측정",

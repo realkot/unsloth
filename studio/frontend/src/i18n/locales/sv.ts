@@ -3,6 +3,12 @@
 
 export const sv = {
   electricity: {
+    serverTrack: "Mät energin medan Studio-servern körs",
+    serverHint: "Servern sparar mätningar ungefär var tredje sekund, även när alla flikar är stängda. Kostnaden för generering kräver loggning i API Monitor. Välj GPU om CPU-effekten saknas.",
+    serverSchedule: "Dagligt schema",
+    serverError: "Statistiken är inte tillgänglig. Kontrollera anslutningen och serverns lagring.",
+    importError: "Importen misslyckades. Kopian i webbläsaren är oförändrad.",
+    backup: "Sparat lokalt. Säkerhetskopian för äldre versioner kunde inte uppdateras.",
     title: "Elkostnad",
     setup: "Ange priser",
     track: "Mät när Studio är öppet",

@@ -47,6 +47,9 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   t.mock.method(Date,"now",()=>now);
   t.mock.method(performance,"now",()=>now);
   const stubs = `export const {useEffect,getApiMonitor}=globalThis.fixtures;
+    export const authFetch=async()=>new Response("",{status:404});
+    export const isTauri=false, getApiPort=()=>null, isAccountOwner=()=>true, getAuthSessionEpoch=()=>0;
+    export const AUTH_SESSION_CLEARED_EVENT="cleared", AUTH_SESSION_STORED_EVENT="stored", AUTH_SESSION_MARK_KEY="account";
     export const fetchSystemInfo=opts=>globalThis.fixtures.fetchSystemInfo(opts);
     export const getEnergyMonitor=cursor=>globalThis.fixtures.getEnergyMonitor(cursor);`;
   const store = `import {createStore} from "${import.meta.resolve("zustand/vanilla")}";

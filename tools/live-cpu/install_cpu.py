@@ -32,8 +32,21 @@ def norm(b):
     return b.replace(b"\r\n", b"\n")
 
 
-NEW_BACKEND = "utils/gpu_power.py"
-BACKEND = ("main.py", "routes/system_live.py", "routes/inference.py", "core/inference/api_monitor.py", NEW_BACKEND)
+NEW_BACKEND = ("utils/gpu_power.py", "routes/energy.py", "utils/energy_math.py",
+               "utils/energy_store.py", "utils/energy_service.py")
+BACKEND = ("main.py", "routes/system_live.py", "routes/inference.py", "core/inference/api_monitor.py",
+           *NEW_BACKEND)
+
+
+def backend_identity(src):
+    """Include the actual Python files, even when reusing an existing Desktop EXE."""
+    digest = hashlib.sha256()
+    for name in BACKEND:
+        file = src / "studio/backend" / name
+        if not file.exists() and name in NEW_BACKEND[1:] and not (src / "studio/backend/routes/energy.py").exists():
+            continue  # Older browser-meter releases.
+        digest.update(name.encode() + b"\0" + hashlib.sha256(norm(file.read_bytes())).digest())
+    return digest.digest()
 
 
 def build_identity(binary, tag, patch):
@@ -64,8 +77,10 @@ def install():
     for rel in BACKEND:
         target = studio / "backend" / rel
         src = root / "studio/backend" / rel
+        if rel in NEW_BACKEND[1:] and not (root / "studio/backend/routes/energy.py").exists():
+            continue
         ast.parse(src.read_bytes())
-        if rel == NEW_BACKEND:
+        if rel in NEW_BACKEND:
             if target.is_symlink() or (target.exists() and norm(target.read_bytes()) != norm(src.read_bytes())):
                 raise RuntimeError("Unexpected local changes: " + rel)
             if not target.exists():
@@ -128,8 +143,8 @@ def install():
     for dst in files:
         if dst.exists():
             shutil.copy2(dst, backup / dst.name)
-        elif dst == studio / "backend" / NEW_BACKEND:
-            (backup / "gpu_power.py.absent").touch()
+        elif dst in {studio / "backend" / name for name in NEW_BACKEND}:
+            (backup / (dst.name + ".absent")).touch()
         else:
             raise RuntimeError("Missing installation file: " + dst.name)
     apply_files(changes, backup)

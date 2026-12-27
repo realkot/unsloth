@@ -6,6 +6,12 @@ import type { en } from "./en.ts";
 
 export const nl = {
   electricity: {
+    serverTrack: "Energie meten zolang de Studio-server actief is",
+    serverHint: "De server bewaart metingen ongeveer elke 3 s, ook als alle tabbladen gesloten zijn. Generatiekosten vereisen logboeken in API Monitor. Kies GPU als het CPU-vermogen ontbreekt.",
+    serverSchedule: "Dagschema",
+    serverError: "Statistieken niet beschikbaar. Controleer de verbinding en serveropslag.",
+    importError: "Importeren mislukt. De kopie in de browser is ongewijzigd.",
+    backup: "Lokaal opgeslagen. De back-up voor oudere versies kon niet worden bijgewerkt.",
     title: "Stroomkosten",
     setup: "Tarieven instellen",
     track: "Meten zolang Studio open is",

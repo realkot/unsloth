@@ -573,6 +573,7 @@ from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.media_catalog_updates import router as media_catalog_updates_router
 from routes.npu import router as npu_router
+from routes.energy import router as energy_router, start_service as start_energy_service
 from routes.system_live import router as system_live_router, cpu_telemetry, start_cpu_reader
 from routes.preview import router as preview_router
 from routes.editor_preview import (
@@ -1270,7 +1271,16 @@ async def lifespan(app: FastAPI):
 
     _api_usage_writer_lease = _acquire_api_usage_writer()
     _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
-    yield
+    app.state.energy = start_energy_service(
+        _api_monitor,
+        lambda: _get_cached_system_gpu_info(_lifespan_log, max_age_s = 1.0),
+    )
+    try:
+        yield
+    finally:
+        if app.state.energy is not None:
+            app.state.energy.stop()
+            app.state.energy = None
 
     _api_monitor.release_terminal_callback(_api_usage_callback_lease)
 
@@ -2424,6 +2434,7 @@ app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
 app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
+app.include_router(energy_router, prefix = "/api/energy", tags = ["energy"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])

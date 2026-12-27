@@ -165,6 +165,18 @@
     );
     padding-block: 20px max(24px, env(safe-area-inset-bottom));
   }
+  /* In the two-panel settings layout the close control sits beside main.
+     Keep room for the back button above the scrolling form. */
+  [data-stacked][data-energy-settings] > button:has(+ main) {
+    inset-inline-end: 6px;
+    top: max(0px, calc(27px * var(--ui-space-scale, 1) - 22px));
+    width: 44px;
+    height: 44px;
+  }
+  [data-stacked][data-energy-settings] > main > div:has(+ [data-settings-main-scroll]) {
+    min-height: 44px;
+    padding-inline-end: 56px;
+  }
   [data-stacked][data-energy-settings] > aside nav button {
     min-height: 44px;
   }
@@ -349,7 +361,18 @@
     height: 44px;
   }
   [data-energy-settings] > aside > p {
-    padding-inline-end: 44px;
+    padding-inline: var(--energy-title-padding, calc(var(--spacing) * 3) 44px);
+    min-height: var(--energy-title-height, auto);
+  }
+  [data-energy-settings]:not([data-stacked]) > button:has(+ main) {
+    inset-inline: 6px auto;
+    top: 8px;
+    width: 44px;
+    height: 44px;
+  }
+  [data-energy-settings]:not([data-stacked]) > aside:has(+ button) {
+    --energy-title-padding: 48px 12px;
+    --energy-title-height: 48px;
   }
 }
 

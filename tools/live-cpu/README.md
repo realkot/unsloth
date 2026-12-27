@@ -24,9 +24,9 @@ Quit Desktop from the tray and run Reapply.cmd --rebuild for the initial build. 
 
 After an official update, let Desktop finish updating its backend, quit from the tray and run Reapply.cmd. A changed version requires network access, build tools, disk space and a matching upstream tag. The script checks the patch against a fresh checkout, runs tests, rebuilds and checks installed backend files. Review any conflicts manually. Do not mix releases. Use --check for validation only. A missing or mismatched build reports that a rebuild is required without starting one. The patch is preflighted one file at a time. Files whose entire change is already present upstream (for example the Connected apps gear) are skipped only if the reverse patch checks cleanly. A genuine conflict stops the operation before any files are patched. Each retry uses a separate directory and preserves earlier interrupted checkouts. The source pointer changes only after a successful build.
 
-Reapply selects a pinned patch from the target source. Releases with the original Monitor page use BASE and RELEASE_SOURCE. Versions that share useMonitorCards with the chat side panel use PANEL_BASE and PANEL_SOURCE. Keep the Git history and the base release tag. When updating a patch, test it on a matching tree and advance both references of that pair together. The two paths prevent unrelated upstream changes from entering an older Desktop installation. Even --rebuild excludes uncommitted changes. A successful patch check on a development branch does not guarantee that a future Desktop release will build.
+Desktop 0.1.942-beta and later use the complete server meter patch from SERVER_BASE to SERVER_SOURCE. Keep the matching release tag and the studio-backend-accounting-942 branch. The marker covers the patch, binary and installed Python sources in the build tree. Reapply selects a pinned patch from the target source for older releases. Releases with the original Monitor page use BASE and RELEASE_SOURCE. Versions that share useMonitorCards with the chat side panel use PANEL_BASE and PANEL_SOURCE. Keep the Git history and the base release tag. When updating a patch, test it on a matching tree and advance both references of that pair together. The two paths prevent unrelated upstream changes from entering an older Desktop installation. Even --rebuild excludes uncommitted changes. A successful patch check on a development branch does not guarantee that a future Desktop release will build.
 
-Backups of changed files are under backups/native-*. To roll back, quit Desktop, restore the executable and all four backend files from the same backup as listed below. Rename the cpu-reader directory after the helper exits to disable it. For a fully stock installation use the official matching release if previous local patches were already present.
+Backups of changed files are under backups/native-*. To roll back, quit Desktop, restore the executable and each backend file from the same backup as listed below. Rename the cpu-reader directory after the helper exits to disable it. For a fully stock installation use the official matching release if previous local patches were already present.
 
 For an isolated Windows test of aggregation, missing sensors and rediscovery, run from tools/live-cpu with the .NET Framework compiler on PATH. The test substitutes hardware fixtures and uses anonymous memory.
 
@@ -43,4 +43,19 @@ In the integrated fork, run `node --test tools/live-cpu/test-gpu-energy.mjs` fro
 
 Windows keeps up to 16 timestamped CPU publications (16 seconds) in the running server while a history client is active. The reader samples the existing LibreHardwareMonitor mapping and stops after ten seconds without a request. The meter and dashboard use the intermediate package readings when available. They continue to accept older endpoints. A completion inside a missing measurement interval contributes known tokens without a generation price.
 
-Reapply checks the binary, release and source patches before reusing a build. It applies the GPU change after creating the monitor files. A native backup contains the executable and the original backend files. For rollback, close Studio and restore main.py, routes/system_live.py, routes/inference.py and core/inference/api_monitor.py under studio/backend, plus the executable from the same backup. Backups use file basenames. Restore utils/gpu_power.py if present. A gpu_power.py.absent marker means that file was added during installation and should be removed when rolling back. Browser history is independent of this backup.
+## Server meter and recovery
+
+The native shell and the Python backend must match the installed Desktop release. The first signed-in local owner session imports the browser meter once. Leave the old profile intact as a rollback source. Restoring an old executable does not copy new readings back to local storage.
+
+Backups use file basenames. Restore the executable and the following files from the same backup relative to the installed studio/backend directory.
+
+- main.py
+- routes/system_live.py and routes/inference.py
+- core/inference/api_monitor.py
+- utils/gpu_power.py
+- routes/energy.py
+- utils/energy_math.py, utils/energy_service.py and utils/energy_store.py
+
+An .absent marker identifies a module added by this installation. Remove only the corresponding added module during a manual rollback. The installer rolls back file replacements if a write fails. The SQLite database in the Studio data directory is independent of the program backup. Preserve the whole energy directory with Studio stopped before a manual restoration.
+
+The electricity card uses the backend session. The monitor charts still show the selected viewing window. A tray session continues to account for the whole machine while the backend runs. A full quit ends the session. See [the electricity guide](../../studio/frontend/src/features/monitor/electricity.md) for storage, tariffs, old clients and measurement boundaries.

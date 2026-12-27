@@ -181,7 +181,7 @@ test("a fast monitor poll does not join a pending fetch on the 10 s GPU cache", 
   requests[2].resolve(Response.json({memory:{available_gb:18}}));
   await plain;
   await Promise.resolve();
-  assert.equal(requests[3].url, "/api/system?gpu_power_history=true&gpu_max_age=1");
+  assert.equal(requests[3].url, "/api/system?gpu_power_history=true&gpu_max_age=1&probe_lora_precision=false");
   requests[3].resolve(Response.json({gpu_power_history:[[1200, 340]]}));
   assert.deepEqual((await meter)?.gpu_power_history, [[1200, 340]]);
 });

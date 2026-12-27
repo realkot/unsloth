@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { sensorClock, syncClock, translateGpuTrace } from "./sensor-energy";
+import { sensorClock, sensorOffset, syncClock, translateGpuTrace } from "./sensor-energy";
 import { authFetch } from "@/features/auth";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
@@ -150,7 +150,8 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const jump = observation?.jump ?? false;
     const sync = observation ?? prior;
     const gpuOffset = sync?.offset;
-    const clock = sensorClock(measured, stamp, age, reset || jump ? undefined : previous?.cpuOffset, sync);
+    const offset = sensorOffset(sync) ?? (reset || jump ? undefined : previous?.cpuOffset);
+    const clock = sensorClock(measured, stamp, age, offset);
     const sample: MonitorSample = {
       gpuOffset, mono, sync,
       cpuTrace: stamp != null ? system?.cpu?.power_history : undefined,

@@ -6,6 +6,12 @@ import type { en } from "./en.ts";
 
 export const id = {
   electricity: {
+    serverTrack: "Ukur energi selama server Studio berjalan",
+    serverHint: "Server menyimpan pengukuran setiap sekitar 3 detik, bahkan saat semua tab ditutup. Biaya pembuatan memerlukan log API Monitor. Pilih GPU jika daya CPU tidak tersedia.",
+    serverSchedule: "Jadwal harian",
+    serverError: "Statistik tidak tersedia. Periksa koneksi dan penyimpanan server.",
+    importError: "Impor gagal. Salinan di peramban tidak berubah.",
+    backup: "Data disimpan secara lokal. Cadangan untuk versi lama tidak dapat diperbarui.",
     title: "Biaya listrik",
     setup: "Atur tarif",
     track: "Ukur saat Studio terbuka",

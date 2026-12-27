@@ -6,6 +6,12 @@ import type { en } from "./en.ts";
 
 export const de = {
   electricity: {
+    serverTrack: "Energie erfassen, solange der Studio-Server läuft",
+    serverHint: "Der Server speichert Messwerte etwa alle 3 s, auch bei geschlossenen Tabs. Generierungskosten erfordern das API-Monitor-Protokoll. Ohne CPU-Werte GPU wählen.",
+    serverSchedule: "Tagesplan",
+    serverError: "Energiestatistik nicht verfügbar. Verbindung und Serverspeicher prüfen.",
+    importError: "Import fehlgeschlagen. Die Browserkopie bleibt unverändert.",
+    backup: "Lokal gespeichert. Die Sicherung für ältere Versionen konnte nicht aktualisiert werden.",
     title: "Stromkosten",
     setup: "Tarife einrichten",
     track: "Energie bei geöffnetem Studio erfassen",

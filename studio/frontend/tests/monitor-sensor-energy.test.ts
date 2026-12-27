@@ -30,9 +30,12 @@ test("a missing or invalid trace uses both measured endpoints without a partial 
 });
 
 test("a faster clock observation repairs a slow initial response without a false epoch", async () => {
-  const { syncClock } = await import("../src/features/monitor/sensor-energy.ts");
+  const { sensorOffset, syncClock } = await import("../src/features/monitor/sensor-energy.ts");
   const late = syncClock(undefined, 1200, 1200, 1200);
   const fixed = syncClock(late, 3010, 10, 3005);
+  assert.equal(sensorOffset(late), undefined);
+  assert.equal(sensorOffset(fixed), 0);
+  assert.equal(sensorOffset({ offset: Number.NaN, latency: 1 }), undefined);
   assert.equal(fixed.offset, 0);
   assert.equal(fixed.jump, false);
   assert.equal(syncClock(fixed, 6000, 1200, 6000).offset, 0);

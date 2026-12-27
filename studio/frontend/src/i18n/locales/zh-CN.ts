@@ -6,6 +6,12 @@ import type { en } from "./en.ts";
 
 export const zhCN = {
   electricity: {
+    serverTrack: "在 Studio 服务器运行时记录能耗",
+    serverHint: "服务器约每 3 秒保存一次读数，即使关闭所有标签页也会继续。计算生成费用需要启用 API Monitor 日志。无法获取 CPU 功耗时请选择 GPU。",
+    serverSchedule: "每日计划",
+    serverError: "能耗统计不可用。请检查连接和服务器存储空间。",
+    importError: "导入失败。浏览器中的副本未更改。",
+    backup: "已保存到本地。无法更新旧版本的备份。",
     title: "电费",
     setup: "设置电价",
     track: "Studio 打开时计量",

@@ -3,6 +3,11 @@
 
 export const en = {
   electricity: {
+    serverTrack: "Track energy while the Studio server is running",
+    serverHint: "The server saves readings about every 3 seconds, even with no tabs open. Generation costs require API Monitor logging. Choose GPU if CPU power is unavailable.",
+    serverSchedule: "Daily schedule",
+    serverError: "Energy statistics unavailable. Check your connection and server storage.",
+    importError: "Import failed. Your browser copy is unchanged.",
     backup: "Saved locally. The backup for older versions could not be updated.",
     title: "Electricity cost",
     setup: "Set up electricity",

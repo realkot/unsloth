@@ -764,3 +764,49 @@ test("package chart includes interior peaks and respects pauses", async () => {
   assert.deepEqual(packageChart([x,y]).map(s=>[s.t,s.cpuPowerW]),[[0,40],[2000,140],[4000,40]]);
   assert.equal(packageChart([x,{...y,breakBefore:true}]).length,2);
 });
+
+test("a better server clock repositions the CPU curve without changing published samples", () => {
+  const prior = { ...sample(-1000), cpuTime: -1000, cpuOffset: 1200, cpuPowerW: 40 };
+  const initial = { ...sample(1200), cpuTime: 1200, cpuOffset: 1200, cpuPowerW: 40, breakBefore: true };
+  const first = appendSample([prior, initial], {
+    ...sample(3800), cpuTime: 2000, cpuOffset: 0, cpuPowerW: 40,
+    cpuTrace: [[0, 40], [1000, 80], [2000, 40]],
+  });
+  assert.equal(first[0], prior);
+  assert.equal(initial.cpuTime, 1200);
+  assert.equal(first[1].cpuTime, 0);
+  assert.deepEqual(first[2].cpuTrace, [[1000, 80]]);
+  const rows = appendSample(first, {
+    ...sample(6800), cpuTime: 6000, cpuOffset: 0, cpuPowerW: 40,
+    cpuTrace: [[4000, 140]],
+  });
+  assert.ok(Math.abs(windowEnergy(rows, 4000).cpuWh! * 3600 - 180) < 1e-10);
+});
+
+test("CPU chart keeps visible knots from the first clipped interval only", async () => {
+  const { packageChart } = await import("../src/features/monitor/live-history.ts");
+  const x = { ...sample(0), cpuTime: 0, cpuPowerW: 40 };
+  const y = { ...sample(5000), cpuTime: 5000, cpuPowerW: 40, cpuOffset: 500,
+    cpuTrace: [[500, 300], [1500, 70], [2500, 140]] as [number, number][] };
+  const z = { ...sample(62000), cpuTime: 62000, cpuPowerW: 40 };
+  const raw = samplesInWindow([x, y, z], z.t, 60000);
+  assert.deepEqual(raw.map(s => s.t), [5000, 62000]);
+  assert.deepEqual(packageChart(raw).map(s => [s.t, s.cpuPowerW]), [
+    [2000, 70], [3000, 140], [5000, 40], [62000, 40],
+  ]);
+  for (const a of [{ ...x, cpuPowerW: null }, x]) {
+    const clipped = samplesInWindow([a, { ...y, breakBefore: a === x }, z], z.t, 60000);
+    assert.deepEqual(packageChart(clipped).map(s => s.t), [5000, 62000]);
+  }
+});
+
+test("a stale CPU reading cannot erase the preceding gap or a valid point", async () => {
+  const { packageChart } = await import("../src/features/monitor/live-history.ts");
+  const rows = [0, 2000, 3000, 4000, 6000].map(t => ({
+    ...sample(t), cpuTime: t === 4000 ? 2000 : t, cpuPowerW: t === 3000 ? null : 100,
+  }));
+  const chart = packageChart(rows);
+  assert.deepEqual(chart.map(s => [s.t, s.cpuPowerW]), [[0, 100], [2000, 100], [3000, null], [6000, 100]]);
+  assert.ok(chart.at(-1)?.breakBefore);
+  assert.equal(windowEnergy(rows, 0).cpuWh! * 3600, 400);
+});

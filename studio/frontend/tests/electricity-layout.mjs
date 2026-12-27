@@ -17,16 +17,21 @@ import assert from "node:assert/strict";
 const browser = process.env.CHROMIUM;
 assert(browser, "Set CHROMIUM to a Chromium executable");
 const assets = resolve("dist/assets");
-const css = readdirSync(assets).filter(
-  (name) =>
-    name.endsWith(".css") &&
-    (name.startsWith("index-") ||
-      readFileSync(join(assets, name), "utf8").includes(".energy-grid")),
-);
-assert(
-  css.some((name) => name.startsWith("index-")),
-  "Build Studio first",
-);
+// Load startup styles in the order emitted by Vite. Global utilities can
+// live in startup-*.css while the form's own rules land in index-*.css.
+const html = readFileSync(join(assets, "..", "index.html"), "utf8");
+const startup = [...html.matchAll(/<link\b[^>]*href="\/assets\/([^"]+\.css)"[^>]*>/g)]
+  .filter(([tag]) => tag.includes('rel="stylesheet"'))
+  .map(([, name]) => name);
+assert(startup.length, "Build Studio first");
+const css = [
+  ...startup,
+  ...readdirSync(assets).filter(
+    (name) =>
+      name.endsWith(".css") && !startup.includes(name) &&
+      readFileSync(join(assets, name), "utf8").includes(".energy-grid"),
+  ),
+];
 const fixture = `
 import React from "react";
 import {createRoot} from "react-dom/client";

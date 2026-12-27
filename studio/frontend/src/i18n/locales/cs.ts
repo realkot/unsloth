@@ -6,6 +6,12 @@ import type { en } from "./en.ts";
 
 export const cs = {
   electricity: {
+    serverTrack: "Měřit spotřebu energie, dokud běží server Studio",
+    serverHint: "Server ukládá měření přibližně každé 3 s i při zavřených kartách. Cena generování vyžaduje protokol API Monitor. Pokud není dostupný příkon CPU, vyberte GPU.",
+    serverSchedule: "Denní rozvrh",
+    serverError: "Statistiky nejsou dostupné. Zkontrolujte připojení a úložiště serveru.",
+    importError: "Import se nezdařil. Kopie v prohlížeči zůstala beze změn.",
+    backup: "Uloženo místně. Zálohu pro starší verze se nepodařilo aktualizovat.",
     title: "Cena elektřiny",
     setup: "Nastavit tarify",
     track: "Měřit při otevřeném Studiu",

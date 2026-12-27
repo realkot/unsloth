@@ -7,6 +7,12 @@ import type { en } from "./en.ts";
 
 export const ja = {
   electricity: {
+    serverTrack: "Studio サーバーの稼働中に消費電力量を記録",
+    serverHint: "タブをすべて閉じても、サーバーは約 3 秒ごとに測定値を保存します。生成コストには API Monitor のログが必要です。CPU 電力が取得できない場合は GPU を選んでください。",
+    serverSchedule: "1 日のスケジュール",
+    serverError: "統計を利用できません。接続とサーバーの空き容量を確認してください。",
+    importError: "インポートできませんでした。ブラウザーのコピーは変更されていません。",
+    backup: "ローカルに保存しました。旧バージョン用のバックアップは更新できませんでした。",
     title: "電気料金",
     setup: "料金を設定",
     track: "Studio を開いている間に計測",

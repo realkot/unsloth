@@ -12,13 +12,18 @@ export function clippedWh(a: number, b: number, x: number | null | undefined,
   return ((w + last) / 2) * (right - left) / 3600000;
 }
 
+/** Best available estimate for converting a server epoch to the display clock. */
+export function sensorOffset(sync?: ClockSync): number | undefined {
+  return sync && sync.latency < 500 && Number.isFinite(sync.offset) ? Math.round(sync.offset) : undefined;
+}
+
 // Anchor a sensor once. Response jitter changes the visible end of a chart,
 // never the distance between two hardware observations.
 export function sensorClock(now: number, stamp: number | null | undefined, age: number, prior?: number, sync?: ClockSync) {
   if (stamp == null) return { time: now - age, offset: undefined };
   // LHM and NVML use the same server epoch. Arrival time includes transport delay.
   // Keep the legacy anchor for servers without a reliable clock observation.
-  const offset = prior ?? (sync && sync.latency < 500 ? Math.round(sync.offset) : now - age - stamp);
+  const offset = prior ?? sensorOffset(sync) ?? (now - age - stamp);
   return { time: stamp + offset, offset };
 }
 export type Point = { at: number; watts: number | null };

@@ -13,10 +13,12 @@ here = Path(__file__).resolve().parent
 repo = here.parents[1]
 build = repo.parent / "build"
 os.environ["CPU_BUILD"] = str(build)
-from install_cpu import app, ver, helper, build_identity
+from install_cpu import app, ver, helper, build_identity, backend_identity
 
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
 # Each pair describes an upstream tree and its corresponding Desktop changes.
+SERVER_BASE = "v0.1.942-beta"
+SERVER_SOURCE = "9d3936a9a270ee527918cc79bd05b1781e9a00a7"
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
 POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"
@@ -28,8 +30,15 @@ PANEL_BASE = "9d1e45d10c673df962682fd3bfe253c49ee0a7da"
 PANEL_SOURCE = "6b793363b764a46de3e405720e109444cd4993f5"
 
 
+def server_release(tag):
+    match = re.match(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-|$)", tag)
+    return bool(match and tuple(map(int, match.groups())) >= (0, 1, 942))
+
+
 def patch_for_source(src, tag):
     """Use the monitor structure of the release, including a cached checkout."""
+    if server_release(tag):
+        return release_patch(SERVER_BASE, SERVER_SOURCE)
     page = src / "studio/frontend/src/features/monitor/monitor-page.tsx"
     if tag != BASE and page.is_file() and b"export function useMonitorCards(" in page.read_bytes():
         return release_patch(PANEL_BASE, PANEL_SOURCE)
@@ -98,18 +107,20 @@ def main():
             src = build / name / "checkout"
     patch = patch_for_source(src, tag)
     # The meter builds on either layout. Apply its patch after the monitor files exist.
-    power = release_patch(POWER_BASE, POWER_SOURCE)
-    history = release_patch(POWER_SOURCE, HISTORY_SOURCE)
-    review = release_patch(REVIEW_BASE, REVIEW_SOURCE)
-    if not patch or not power or not history or not review:
+    server = server_release(tag)
+    power = b"" if server else release_patch(POWER_BASE, POWER_SOURCE)
+    history = b"" if server else release_patch(POWER_SOURCE, HISTORY_SOURCE)
+    review = b"" if server else release_patch(REVIEW_BASE, REVIEW_SOURCE)
+    if not patch or (not server and not (power and history and review)):
         raise RuntimeError("Missing monitor changes")
     if (
         "--rebuild" in sys.argv
         or not (src / "studio/backend/utils/gpu_power.py").is_file()
+        or (server and not (src / "studio/backend/routes/energy.py").is_file())
         or not binary.exists()
         or ver(binary) != release
         or not marker.exists()
-        or marker.read_text().strip() != build_identity(binary, tag, patch + power + history + review)
+        or marker.read_text().strip() != build_identity(binary, tag, patch + power + history + review + (backend_identity(src) if server else b""))
     ):
         if "--check" in sys.argv:
             raise RuntimeError("Desktop rebuild required. Run Reapply.cmd without --check.")
@@ -162,8 +173,8 @@ def main():
         run(front, "node", npm, "run", "build")
         run(src / "studio/src-tauri", "cargo", "build", "--locked", "--release", "-j", "10")
         source_pointer.write_text(src.parent.name)
-        marker.write_text(build_identity(binary, tag, patch + power + history + review))
-    install_from(src, src)
+        marker.write_text(build_identity(binary, tag, patch + power + history + review + (backend_identity(src) if server else b"")))
+    install_from(src, src if (src / ".git").exists() else repo)
 
 
 if __name__ == "__main__":

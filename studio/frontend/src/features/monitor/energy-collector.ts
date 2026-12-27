@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect } from "react";
+import {
+  authFetch,
+  isAccountOwner,
+  getAuthSessionEpoch,
+  AUTH_SESSION_CLEARED_EVENT,
+  AUTH_SESSION_STORED_EVENT,
+  AUTH_SESSION_MARK_KEY,
+} from "@/features/auth";
+import { getApiPort, isTauri } from "@/lib/api-base";
 import { create } from "zustand";
 import { syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
 import { fetchSystemInfo } from "@/hooks/use-system";
@@ -7,6 +16,7 @@ import { getEnergyMonitor } from "@/features/chat/api/chat-api";
 import {
   type Plan,
   type Disk,
+  type Sum,
   energyStore,
   deferred,
   key,
@@ -34,7 +44,24 @@ function write<T>(fn: () => T) {
     throw Error("Energy tracking requires a secure context with Web Locks.");
   return navigator.locks.request(key + ".write", fn);
 }
+type Snapshot = Disk & {
+  initialized: boolean;
+  canImport: boolean;
+  timezone: string;
+  today: string;
+  rate: number | null;
+  totals: Record<string, Sum>;
+  session: string;
+  sample: Sample | null;
+  busy: boolean;
+  error: boolean;
+};
 type State = Disk & {
+  source: "checking" | "server" | "legacy";
+  timezone?: string;
+  today?: string;
+  rate?: number | null;
+  totals?: Snapshot["totals"];
   sample: Sample | null;
   session: string;
   error: string;
@@ -43,6 +70,7 @@ type State = Disk & {
   backupFailed?: boolean;
 };
 export const usePower = create<State>(() => ({
+  source: "checking",
   plan: initial,
   history: book(),
   revision: 0,
@@ -52,6 +80,140 @@ export const usePower = create<State>(() => ({
   tracking: false,
   busy: false,
 }));
+
+// Only a missing endpoint on the first probe permits browser accounting.
+// An outage after a successful probe must never start a second meter.
+let serverKnown = false;
+let serial = 0;
+let writing = false;
+const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+function operation() {
+  const id = ++serial;
+  const epoch = getAuthSessionEpoch();
+  const current = () => id === serial && epoch === getAuthSessionEpoch();
+  const guard = () => {
+    if (!current()) throw Error("revision");
+  };
+  async function send(path = "?day=" + day(Date.now()), body?: object) {
+    guard();
+    const response = await authFetch("/api/energy" + path, {
+      method: body ? (path === "/settings" ? "PUT" : "POST") : "GET",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+      ...(body && {
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    }, { retryNetworkErrors: false, beforeRetry: guard });
+    guard();
+    return response;
+  }
+  async function decode(response: Response): Promise<Snapshot> {
+    if (!response.ok) throw Error("server");
+    const s: Snapshot = await response.json();
+    guard();
+    if (!Number.isSafeInteger(s.revision) || s.revision < 0 ||
+        typeof s.initialized !== "boolean" || !valid(s.plan) ||
+        !s.history || !s.totals || !s.today || !s.timezone ||
+        !["Session", "Today", "Month", "All time", "Generation"].every(k => s.totals[k]))
+      throw Error("server");
+    return s;
+  }
+  return { current, guard, send, decode };
+}
+
+function display(s: Snapshot) {
+  usePower.setState({
+    source: "server",
+    plan: s.plan,
+    revision: s.revision,
+    session: s.session,
+    history: s.history,
+    totals: s.totals,
+    today: s.today,
+    timezone: s.initialized ? s.timezone : localZone(),
+    sample: s.sample,
+    rate: s.rate,
+    tracking: s.plan.enabled,
+    busy: s.busy,
+    error: s.error ? "server" : "",
+  });
+}
+
+async function refresh() {
+  if (writing) return;
+  const op = operation();
+  let importing = false;
+  try {
+    const response = await op.send();
+    op.guard();
+    if (!serverKnown && (response.status === 404 || response.status === 405)) {
+      usePower.setState({ source: "legacy" });
+      syncLocal();
+      return;
+    }
+    if (response.ok) serverKnown = true;
+    let s = await op.decode(response);
+    op.guard();
+    if (!s.initialized && s.canImport && isTauri && getApiPort() && isAccountOwner()) {
+      importing = true;
+      if (localStorage.getItem(key) !== null || localStorage.getItem("studio.electricity.v1") !== null) {
+        const { plan, history } = db().read();
+        const { days, generation, start, end, last } = history;
+        // Never send the browser's request cursor or in-flight identifiers.
+        const result = await op.send("/import", {
+          plan,
+          history: {
+            days, start, end, last, legacy: history.legacy,
+            generation: history.pending ? { ...generation, incomplete: true } : generation,
+          },
+          timezone: localZone(),
+        });
+        // Another window may already have completed the one-time import.
+        s = await op.decode(result.status === 409 ? await op.send() : result);
+        if (!s.initialized) throw Error("import");
+      }
+    }
+    op.guard();
+    display(s);
+  } catch {
+    if (op.current())
+      usePower.setState({ sample: null, error: importing ? "import" : "server" });
+  }
+}
+
+async function mutate(expected: number, path: "/settings" | "/delete", body: object) {
+  const s = usePower.getState();
+  if (s.source !== "server" || writing || expected !== s.revision) throw Error("revision");
+  const op = operation(); // Invalidate any poll already in flight.
+  writing = true;
+  try {
+    const response = await op.send(path, { ...body, expected });
+    if (response.status === 409) {
+      writing = false;
+      await refresh();
+      throw Error("revision");
+    }
+    if (response.status === 400 && (await response.json()).detail === "currency")
+      throw Error("currency");
+    if (response.status === 422) throw Error("invalid");
+    const result = await op.decode(response);
+    op.guard();
+    display(result);
+  } finally {
+    if (op.current()) writing = false;
+  }
+}
+
+function syncLocal() {
+  try {
+    publish(db().read());
+  } catch {
+    failed();
+  }
+}
 const failed = () =>
   usePower.setState({
     error: "Local statistics unavailable. Check storage access and free space.",
@@ -81,6 +243,10 @@ function backup(d: Disk) {
   }
 }
 export async function changePlan(plan: Plan, expected: number) {
+  if (usePower.getState().source === "checking") await refresh();
+  const s = usePower.getState();
+  if (s.source !== "legacy")
+    return mutate(expected, "/settings", { plan, timezone: s.timezone });
   await write(() => {
     const d = db().read();
     if (d.revision !== expected) throw Error("revision");
@@ -111,6 +277,8 @@ export async function changePlan(plan: Plan, expected: number) {
   });
 }
 export async function removeDays(from: string, to: string, expected: number) {
+  if (usePower.getState().source !== "legacy")
+    return mutate(expected, "/delete", { from, to });
   await write(() => {
     const d = db().read();
     if (d.revision !== expected) throw Error("revision");
@@ -135,27 +303,72 @@ function sensor(w: number | null | undefined) {
   return w != null && Number.isFinite(w) && w >= 0 ? w : null;
 }
 export function EnergyCollector() {
-  const enabled = usePower((s) => s.plan.enabled);
+  const enabled = usePower((s) => s.source === "legacy" && s.plan.enabled);
   useEffect(() => {
-    const sync = () => {
-      try {
-        publish(db().read());
-      } catch {
-        failed();
-      }
-    };
-    sync();
+    let timer: number | undefined;
+    let active = true;
+    let pass = 0;
+    function schedule(s: State) {
+      window.clearTimeout(timer);
+      if (active && !document.hidden && s.source !== "legacy")
+        timer = window.setTimeout(poll, s.error ? 10000 : s.plan.enabled ? 3000 : 30000);
+    }
+    const unsubscribe = usePower.subscribe((s, previous) => {
+      // Enabling the meter must not leave the UI on the idle refresh cadence.
+      if (s.source === "server" && s.plan.enabled !== previous.plan.enabled)
+        schedule(s);
+    });
+    async function poll() {
+      const current = ++pass;
+      window.clearTimeout(timer);
+      if (document.hidden || usePower.getState().source === "legacy") return;
+      await refresh();
+      if (current === pass) schedule(usePower.getState());
+    }
+    function clearSession() {
+      ++serial;
+      ++pass;
+      writing = false;
+      window.clearTimeout(timer);
+      changes.length = 0;
+      store = undefined;
+      usePower.setState(usePower.getInitialState(), true);
+    }
+    function startSession() {
+      clearSession();
+      void poll();
+    }
     const onStorage = (event: StorageEvent) => {
+      if (event.key === AUTH_SESSION_MARK_KEY) {
+        if (event.newValue) startSession();
+        else clearSession();
+        return;
+      }
+      if (usePower.getState().source !== "legacy") return;
       if (event.key === liveKey && event.newValue) {
         try {
           publish(db().read(false, day(Date.now())));
         } catch {
           failed();
         }
-      } else if (event.key === key || event.key === null) sync();
+      } else if (event.key === key || event.key === null) syncLocal();
     };
+    if (usePower.getState().source === "legacy") syncLocal();
+    else void poll();
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clearSession);
+    window.addEventListener(AUTH_SESSION_STORED_EVENT, startSession);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      active = false;
+      unsubscribe();
+      window.clearTimeout(timer);
+      if (usePower.getState().source !== "legacy") clearSession();
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, clearSession);
+      window.removeEventListener(AUTH_SESSION_STORED_EVENT, startSession);
+      document.removeEventListener("visibilitychange", poll);
+    };
   }, []);
   useEffect(() => {
     if (!enabled) return;

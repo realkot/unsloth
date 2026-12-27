@@ -1,0 +1,261 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from utils.account_context import current_account_id
+from utils.energy_math import new_book
+from utils.energy_service import EnergyService, MeterCurrency, hardware_sample
+from utils.energy_store import Conflict, EnergyStore
+
+OWNER = ("abc", "alice")
+OTHER = ("xyz", "alice")
+PLAN = dict(
+    enabled=True,
+    mode="both",
+    efficiency=80,
+    extra=10,
+    rates=["8"],
+    currency="RUB",
+    slots=[dict(start="00:00", zone=0)],
+)
+
+
+class Rig:
+    t = 1798333200000
+    mono = 100
+    enabled = True
+
+    def __init__(self):
+        self.events = {}
+        self.reads = 0
+
+    def sample(self):
+        self.reads += 1
+        return dict(t=self.t, mono=self.mono, cpu=50, gpu=100, gpuSet="1")
+
+    def step(self, n=3000):
+        self.t += n
+        self.mono += n
+
+    def energy_snapshot(self, subject, after):
+        rows = self.events.get((current_account_id(), subject), [])
+        return dict(
+            logging_enabled=self.enabled,
+            entries=rows[int(after or len(rows)) :],
+            partial=False,
+            cursor=str(len(rows)),
+            server_time=self.t / 1000,
+        )
+
+    def complete(self, scope, i, start=1, end=2, tokens=50):
+        self.events.setdefault(scope, []).append(
+            dict(
+                id=str(i),
+                status="completed",
+                started_at=self.t / 1000 + start,
+                finished_at=self.t / 1000 + end,
+                completion_tokens=tokens,
+            )
+        )
+
+
+@pytest.fixture
+def rig(tmp_path):
+    source = Rig()
+    store = EnergyStore(tmp_path / "meter.db")
+    svc = EnergyService(store, source, source.sample, now=lambda: source.t)
+    svc.configure(OWNER, PLAN, "UTC", 0)
+    return svc, source, store
+
+
+def test_no_browser_tabs_reconnect_and_restart(rig):
+    srv, hw, store = rig
+    for _ in range(10):
+        assert srv.view(OWNER)["sample"]["gpu"] == 100
+    assert hw.reads == 1
+    hw.complete(OWNER, 1)
+    hw.step()
+    srv.tick()
+    s = srv.view(OWNER)
+    total = s["totals"]["Today"]
+    assert total["seconds"] == 3 and total["tokens"] == 50
+    assert total["cpu"] == pytest.approx(150 / 3600000)
+    assert total["gpu"] == pytest.approx(300 / 3600000)
+    assert total["cost"] == pytest.approx(200 * 3 * 8 / 3600000)
+    assert total["genCost"] == pytest.approx(200 * 8 / 3600000)
+    assert total["pricedTokens"] == 50
+    hw.step(90000)
+    reboot = EnergyService(store, hw, hw.sample, now=lambda: hw.t)
+    reboot.tick()
+    hw.step()
+    reboot.tick()
+    state = reboot.view(OWNER)
+    assert state["session"] != s["session"]
+    assert state["totals"]["Session"]["seconds"] == 3
+    assert state["totals"]["All time"]["seconds"] == 6
+    assert state["totals"]["All time"]["missing"] == 0
+
+
+def test_scope_and_stale_tabs(rig):
+    svc, hw, store = rig
+    svc.configure(OTHER, {**PLAN, "rates": ["4"]}, "UTC", 0)
+    hw.complete(OWNER, 1)
+    hw.complete(OTHER, 2, tokens=5)
+    hw.step()
+    svc.tick()
+    assert hw.reads == 3
+    assert svc.view(OTHER)["totals"]["Today"]["tokens"] == 5
+    with pytest.raises(MeterCurrency):
+        svc.configure(OWNER, {**PLAN, "currency": "USD"}, "UTC", 1)
+    svc.delete(OWNER, "0000-01-01", "9999-12-31", 1)
+    with pytest.raises(Conflict):
+        svc.configure(OWNER, PLAN, "UTC", 1)
+    with pytest.raises(Conflict):
+        svc.migrate(OWNER, dict(plan=PLAN, history=new_book()))
+    hw.step()
+    svc.tick()
+    assert svc.view(OWNER)["totals"]["All time"]["tokens"] == 0
+    assert svc.view(OTHER)["totals"]["All time"]["tokens"] == 5
+    assert store.load(OWNER)["revision"] == 2
+
+
+def test_disabled_and_changed_tariff(rig):
+    svc, hw, _ = rig
+    hw.step(1000)
+    svc.configure(OWNER, {**PLAN, "rates": ["4"]}, "UTC", 1)
+    hw.step(2000)
+    svc.configure(OWNER, {**PLAN, "enabled": False}, "UTC", 2)
+    hw.step(60000)
+    svc.tick()
+    svc.configure(OWNER, PLAN, "UTC", 3)
+    hw.step(1000)
+    svc.tick()
+    s = svc.view(OWNER)["totals"]["Today"]
+    assert s["seconds"] == 4 and s["missing"] == 0
+    assert s["cost"] == pytest.approx(200 * 24 / 3600000)
+
+
+def test_failed_write_recovers_without_recharging(rig, monkeypatch):
+    svc, hw, store = rig
+    hw.complete(OWNER, 1)
+    hw.step()
+    with monkeypatch.context() as patch:
+
+        def fail(*args, **kwargs):
+            raise OSError("disk full")
+
+        patch.setattr(store, "save", fail)
+        svc.tick()
+        assert svc.view(OWNER)["error"]
+        with pytest.raises(OSError):
+            svc.delete(OWNER, "0000-01-01", "9999-12-31", 1)
+    hw.step()
+    svc.tick()
+    assert not svc.view(OWNER)["error"]
+    s = store.load(OWNER)["history"]["days"]
+    total = next(iter(s.values()))["sum"]
+    assert total["tokens"] == 50 and total["seconds"] == 6
+
+
+def test_worker_without_reads_and_exclusive_writer(rig):
+    _, hw, store = rig
+    srv = EnergyService(store, hw, hw.sample, now=lambda: hw.t, interval=0.03)
+    other = EnergyService(store, hw, hw.sample)
+    srv.start()
+    try:
+        with pytest.raises(OSError):
+            other.start()
+        deadline = time.monotonic() + 3
+        while hw.reads < 2 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        hw.step()
+        while hw.reads < 3 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        hw.step(500)
+    finally:
+        srv.stop()
+    assert not srv.thread.is_alive()
+    assert srv.view(OWNER)["totals"]["Today"]["seconds"] == 3.5
+    other.start()
+    other.stop()
+
+
+def test_gpu_set_missing_and_cpu_independent():
+    g = dict(
+        available=True,
+        backend="cuda",
+        devices=[dict(index=1, power_draw_w=30), dict(index=0, power_draw_w=60)],
+    )
+
+    def measure():
+        return hardware_sample(lambda: (g, {}), lambda **kw: dict(power_draw_w=10), lambda g: [])
+
+    a = measure()
+    assert a["gpu"] == 90
+    g["devices"].reverse()
+    assert measure()["gpuSet"] == a["gpuSet"]
+    g["devices"][0]["power_draw_w"] = None
+    assert measure()["gpu"] is None and measure()["cpu"] == 10
+
+
+def test_tariff_change_does_not_break_active_generation(rig):
+    srv, hw, store = rig
+    snap = hw.energy_snapshot
+    running = dict(
+        id="gen",
+        started_at=hw.t / 1000 + 0.5,
+        finished_at=None,
+        completion_tokens=None,
+        status="running",
+    )
+    hw.energy_snapshot = lambda *a: {**snap(*a), "entries": [running]}
+    hw.step(1000)
+    srv.configure(OWNER, {**PLAN, "rates": ["4"]}, "UTC", 1)
+    running.update(finished_at=hw.t / 1000 + 1, completion_tokens=50, status="completed")
+    hw.step(2000)
+    srv.tick()
+    assert not srv.view(OWNER)["error"]
+    result = srv.view(OWNER)["totals"]["Today"]
+    assert result["pricedTokens"] == 50 and result["genSeconds"] == 1.5
+    assert result["genCost"] == pytest.approx((0.5 * 8 + 4) * 200 / 3600000)
+
+
+def test_real_monitor_request_burst(rig, monkeypatch):
+    from core.inference.api_monitor import ApiMonitor
+    from utils.account_context import AccountContext, run_as
+
+    _, hw, store = rig
+    mon = ApiMonitor()
+    srv = EnergyService(store, mon, hw.sample, now=lambda: hw.t)
+    srv.tick()
+    clock = [hw.t / 1000 + 0.1]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    def complete():
+        for i in range(1000):
+            entry = mon.start(
+                endpoint="/v1/chat/completions",
+                method="POST",
+                model="test",
+                prompt="not persisted",
+                subject=OWNER[1],
+                via_api_key=bool(i % 2),
+            )
+            clock[0] += 0.001
+            mon.set_usage(entry, completion_tokens=3)
+            mon.finish(entry)
+            clock[0] += 0.001
+
+    run_as(AccountContext(*OWNER), complete)
+    hw.step()
+    srv.tick()
+    hw.step()
+    srv.tick()
+    total = srv.view(OWNER)["totals"]["Today"]
+    assert not srv.view(OWNER)["error"]
+    assert total["tokens"] == total["pricedTokens"] == 3000
+    assert len(mon.snapshot()) == 50
+    assert "not persisted" not in str(store.load(OWNER))

@@ -6,6 +6,12 @@ import type { en } from "./en.ts";
 
 export const zhTW = {
   electricity: {
+    serverTrack: "在 Studio 伺服器執行時記錄耗電量",
+    serverHint: "伺服器約每 3 秒儲存一次讀數，即使關閉所有分頁也會繼續。計算生成費用需要啟用 API Monitor 記錄。無法取得 CPU 功耗時請選擇 GPU。",
+    serverSchedule: "每日排程",
+    serverError: "無法取得耗電統計。請檢查連線與伺服器儲存空間。",
+    importError: "匯入失敗。瀏覽器中的副本未變更。",
+    backup: "已儲存至本機。無法更新舊版的備份。",
     title: "電費",
     setup: "設定電價",
     track: "Studio 開啟時量測",

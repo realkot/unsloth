@@ -6,6 +6,12 @@ import type { en } from "./en.ts";
 
 export const tr = {
   electricity: {
+    serverTrack: "Studio sunucusu çalışırken enerjiyi ölç",
+    serverHint: "Sunucu, tüm sekmeler kapalıyken bile ölçümleri yaklaşık 3 saniyede bir kaydeder. Üretim maliyeti için API Monitor kaydı gerekir. CPU gücü yoksa GPU seçin.",
+    serverSchedule: "Günlük program",
+    serverError: "İstatistikler kullanılamıyor. Bağlantıyı ve sunucu depolama alanını kontrol edin.",
+    importError: "İçe aktarılamadı. Tarayıcıdaki kopya değişmedi.",
+    backup: "Yerel olarak kaydedildi. Eski sürümler için yedek güncellenemedi.",
     title: "Elektrik maliyeti",
     setup: "Tarifeleri ayarla",
     track: "Studio açıkken ölç",

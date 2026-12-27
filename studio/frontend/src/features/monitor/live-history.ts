@@ -74,6 +74,8 @@ export interface MonitorSample {
   sync?: ClockSync;
   mono?: number;
   cpuTrace?: [number, number][];
+  /** The left reading is used only to clip the CPU curve of a selected window. */
+  cpuWindow?: { start: number; prior?: Point };
   t: number;
   cpu: number | null;
   cpuTempC: number | null;
@@ -112,19 +114,33 @@ export function appendSample(
   const end = samples.length && samples[samples.length-1].t >= sample.t
     ? firstIndex(samples, sample.t) : samples.length;
   const kept = samples.slice(firstIndex(samples, cutoff), end);
-  const previous = kept.at(-1);
+  let previous = kept.at(-1);
   if (previous && sample.mono != null && previous.mono != null &&
       (sample.mono <= previous.mono || Math.abs(sample.t - previous.t - (sample.mono - previous.mono)) > 1000)) {
     sample = { ...sample, breakBefore: true };
+  }
+  // A slow first clock observation can only provide a provisional epoch.
+  // Correct the entire continuous run once a faster reply pins that epoch.
+  // Raw CPU knots stay in server time. Never rebase other sensors or a pause.
+  const offset = sample.cpuOffset;
+  if (!sample.breakBefore && offset != null && previous?.cpuOffset != null &&
+      previous.cpuOffset !== offset) {
+    for (let i = kept.length - 1; i >= 0; i--) {
+      const row = kept[i];
+      if (row.cpuTime == null || row.cpuOffset !== previous.cpuOffset) break;
+      kept[i] = { ...row, cpuTime: row.cpuTime + (offset - row.cpuOffset), cpuOffset: offset };
+      if (row.breakBefore) break;
+    }
+    previous = kept.at(-1);
   }
   if (sample.cpuTrace) {
     // The full ring overlaps consecutive polls. Keep only the knots that
     // are not already represented by the two dashboard observations.
     const lo = previous?.cpuTime, hi = sample.cpuTime;
-    const offset = sample.cpuOffset ?? 0;
+    const shift = offset ?? 0;
     const inner = !sample.breakBefore && lo != null && hi != null &&
       Array.isArray(sample.cpuTrace) && sample.cpuTrace.length <= 32
-      ? sample.cpuTrace.filter(pair => Array.isArray(pair) && pair[0] + offset > lo && pair[0] + offset < hi)
+      ? sample.cpuTrace.filter(pair => Array.isArray(pair) && pair[0] + shift > lo && pair[0] + shift < hi)
       : [];
     sample = { ...sample, cpuTrace: inner.length ? inner : undefined };
   }
@@ -182,24 +198,30 @@ function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number]
 export function packageChart(samples: readonly MonitorSample[]): MonitorSample[] {
   const points: MonitorSample[] = [];
   const noDevices: GpuSample[] = [];
+  const edge = samples[0]?.cpuWindow;
   for (const row of samples) {
-    const at = row.cpuTime ?? row.t;
+    // Missing power belongs to the failed poll, not a stale sensor stamp.
+    const at = row.cpuPowerW == null ? row.t : (row.cpuTime ?? row.t);
     const seriesBreak = row.breakBefore || row.seriesBreaks?.includes("cpuPowerW");
     const previous = points.at(-1);
-    if (!seriesBreak && previous && previous.cpuPowerW != null && row.cpuPowerW != null && row.cpuTrace?.length) {
-      const curve = packagePoints({at:previous.t,watts:previous.cpuPowerW},
-        {at,watts:row.cpuPowerW},row.cpuTrace,row.cpuOffset);
-      for (let i=1; i<curve.length-1; i++) {
-        points.push({...row, gpus:noDevices, t:curve[i].at, cpuPowerW:curve[i].watts});
-      }
-    }
     if (previous && at <= previous.t) {
-      if (!seriesBreak && row.cpuPowerW != null && previous.cpuPowerW != null) continue;
+      // Replaying the last good publication cannot remove a later gap.
+      if (!seriesBreak && row.cpuPowerW != null) continue;
       while (points.length && points[points.length - 1].t >= at) points.pop();
     }
-    points.push({...row, gpus:noDevices, t:at});
+    if (!seriesBreak && row.cpuPowerW != null && row.cpuTrace?.length) {
+      const prior = previous ? { at: previous.t, watts: previous.cpuPowerW ?? null } : edge?.prior;
+      if (prior?.watts != null && at > prior.at && at - prior.at <= 15000) {
+        const curve = packagePoints(prior, { at, watts: row.cpuPowerW }, row.cpuTrace, row.cpuOffset);
+        for (let i = 1; i < curve.length - 1; i++) {
+          points.push({ ...row, gpus: noDevices, t: curve[i].at, cpuPowerW: curve[i].watts });
+        }
+      }
+    }
+    const resume = previous && previous.cpuPowerW == null && row.cpuPowerW != null;
+    points.push({ ...row, gpus: noDevices, t: at, breakBefore: resume || row.breakBefore });
   }
-  return points;
+  return edge ? points.slice(firstIndex(points, edge.start)) : points;
 }
 
 export function samplesInWindow(
@@ -207,7 +229,19 @@ export function samplesInWindow(
   now: number,
   windowMs: number,
 ): MonitorSample[] {
-  return samples.slice(firstIndex(samples, now - windowMs));
+  const start = now - windowMs;
+  const i = firstIndex(samples, start);
+  const rows = samples.slice(i);
+  const first = rows[0], previous = samples[i - 1];
+  if (first && (first.cpuTrace?.length || (first.cpuTime ?? first.t) < start)) {
+    // Do not feed pre-window samples to other charts. Only the CPU curve
+    // needs a left endpoint to recover real knots within the first interval.
+    const prior = previous?.cpuPowerW != null && first.t - previous.t <= 15000
+      ? { at: previous.cpuTime ?? previous.t, watts: previous.cpuPowerW }
+      : undefined;
+    rows[0] = { ...first, cpuWindow: { start, prior } };
+  }
+  return rows;
 }
 
 function firstIndex(samples: readonly MonitorSample[], start: number) {

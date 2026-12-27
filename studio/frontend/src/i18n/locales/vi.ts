@@ -6,6 +6,12 @@ import type { en } from "./en.ts";
 
 export const vi = {
   electricity: {
+    serverTrack: "Theo dõi điện năng khi máy chủ Studio hoạt động",
+    serverHint: "Máy chủ lưu số đo khoảng 3 giây một lần, ngay cả khi đã đóng mọi thẻ. Cần bật nhật ký API Monitor để tính chi phí tạo. Chọn GPU nếu không có công suất CPU.",
+    serverSchedule: "Lịch hằng ngày",
+    serverError: "Không có số liệu thống kê. Kiểm tra kết nối và bộ nhớ máy chủ.",
+    importError: "Không thể nhập. Bản sao trong trình duyệt không thay đổi.",
+    backup: "Đã lưu cục bộ. Không thể cập nhật bản sao lưu cho các phiên bản cũ.",
     title: "Chi phí điện",
     setup: "Đặt giá điện",
     track: "Đo khi Studio đang mở",

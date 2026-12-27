@@ -3,6 +3,12 @@
 
 export const it = {
   electricity: {
+    serverTrack: "Misura l’energia mentre il server di Studio è attivo",
+    serverHint: "Il server salva i dati ogni 3 s circa, anche a schede chiuse. Il costo di generazione richiede il registro di API Monitor. Se la potenza della CPU non è disponibile, scegli GPU.",
+    serverSchedule: "Piano giornaliero",
+    serverError: "Statistiche non disponibili. Verifica la connessione e lo spazio sul server.",
+    importError: "Importazione non riuscita. La copia nel browser è intatta.",
+    backup: "Dati salvati in locale. Impossibile aggiornare il backup per le versioni precedenti.",
     title: "Costo elettrico",
     setup: "Configura tariffe",
     track: "Misura con Studio aperto",
