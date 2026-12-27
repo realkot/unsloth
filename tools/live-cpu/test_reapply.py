@@ -47,6 +47,10 @@ class Reapply(unittest.TestCase):
             self.assertFalse(install_cpu.known_power_backend("0.1.941-beta", name, data))
         self.assertFalse(install_cpu.known_power_backend("0.1.940-beta", "main.py", b"unrelated"))
 
+    def test_reject_edits_to_server_modules(self):
+        for name in install_cpu.NEW_BACKEND:
+            self.assertFalse(install_cpu.known_power_backend("0.1.942-beta", name, b"edited"))
+
     def test_driver_module_is_rolled_back_and_never_replaces_an_unknown_file(self):
         with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
             root = Path(temp)

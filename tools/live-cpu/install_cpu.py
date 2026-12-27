@@ -58,6 +58,13 @@ def build_identity(binary, tag, patch):
 
 
 def known_power_backend(release, name, data):
+    if release == "0.1.942-beta":
+        # Only the verified pre-shutdown-fix modules may be upgraded in place.
+        previous = {
+            "routes/energy.py": "6ceb4467fb79f00df1488c0a3c82db262c73b72135d71357cf51ff334b8f17d6",
+            "utils/energy_service.py": "d5a595fed7fb3989cb7152f87826690ddb115899136a4638239fc90d073c90d7",
+        }
+        return hashlib.sha256(norm(data)).hexdigest() == previous.get(name)
     # Only the two files replaced by the CPU history update on this release.
     previous = {
         "main.py": "8a561d10ebb71d1d07917aea2cf4f4d7426655218f6a2f06456c6b278202e3df",
@@ -81,9 +88,13 @@ def install():
             continue
         ast.parse(src.read_bytes())
         if rel in NEW_BACKEND:
-            if target.is_symlink() or (target.exists() and norm(target.read_bytes()) != norm(src.read_bytes())):
+            if target.is_symlink():
                 raise RuntimeError("Unexpected local changes: " + rel)
             if not target.exists():
+                changes[target] = src
+            elif norm(target.read_bytes()) != norm(src.read_bytes()):
+                if not known_power_backend(release, rel, target.read_bytes()):
+                    raise RuntimeError("Unexpected local changes: " + rel)
                 changes[target] = src
             files[target] = src
             continue

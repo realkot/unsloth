@@ -49,7 +49,56 @@ def _watts(w):
     return w if type(w) in (float, int) and math.isfinite(w) and 0 <= w <= 100000 else None
 
 
-def hardware_sample(read_gpus, read_cpu=None, read_trace=None):
+def _finish_sample(point, read_cpu, read_trace):
+    """Bound the final integral at shutdown, even if a sensor publishes later."""
+    end = point["t"]
+    stamp, watts = point.get("cpuStamp"), point.get("cpu")
+    want_cpu = watts is not None and stamp is not None and 0 < end - stamp <= 2400
+    trace = point.get("gpuTrace")
+    want_gpu = bool(trace and 0 < end - trace[-1][0] <= 500)
+    start = time.monotonic()
+    # LHM publishes every two seconds, NVML is drained every 250 ms. Never
+    # extrapolate unavailable power or delay shutdown indefinitely on a failed sensor.
+    while want_cpu or want_gpu:
+        elapsed = time.monotonic() - start
+        if elapsed >= 2.4 or (not want_cpu and elapsed >= 0.5):
+            break
+        time.sleep(0.05)
+        if want_gpu and elapsed < 0.5:
+            try:
+                newer = read_trace()
+                if newer and newer[-1][0] >= end:
+                    through = next(i for i, row in enumerate(newer) if row[0] >= end)
+                    if newer[through][0] - end <= 500:
+                        point["gpuTrace"] = newer[: through + 1]
+                    want_gpu = False
+            except Exception:
+                want_gpu = False
+        if want_cpu:
+            try:
+                cpu = read_cpu(history=True)
+                ts, power = cpu.get("sampled_at_ms"), _watts(cpu.get("power_draw_w"))
+            except Exception:
+                break
+            if ts is None or power is None or ts < stamp or ts - stamp > 3000:
+                break
+            if ts < end:
+                if ts > stamp:
+                    stamp, watts = ts, power
+                    point.update(cpuStamp=stamp, cpu=watts, cpuTrace=cpu.get("power_history", []))
+                continue
+            # Interpolate between actual publications either side of the
+            # cutoff. Include the old endpoint if it was itself a new knot.
+            prefix = [(t, w) for t, w in point["cpuTrace"] if t < stamp]
+            point.update(
+                cpuStamp=end,
+                cpu=watts + (power - watts) * (end - stamp) / (ts - stamp),
+                cpuTrace=[*prefix, (stamp, watts)],
+            )
+            want_cpu = False
+
+
+def hardware_sample(read_gpus, read_cpu=None, read_trace=None, *, settle=False):
     """Use the same physical sensors as /system without polling the HTTP API."""
     if read_cpu is None:
         from routes.system_live import cpu_telemetry as read_cpu
@@ -78,7 +127,7 @@ def hardware_sample(read_gpus, read_cpu=None, read_trace=None):
         for dev in devices
     )
     stamp = cpu.get("sampled_at_ms")
-    return dict(
+    point = dict(
         t=_now(),
         mono=time.monotonic_ns() // 1_000_000,
         cpu=_watts(cpu.get("power_draw_w")),
@@ -88,6 +137,10 @@ def hardware_sample(read_gpus, read_cpu=None, read_trace=None):
         gpuTrace=trace,
         gpuSet=json.dumps([gpu.get("backend"), gpu.get("backend_cuda_visible_devices"), keys]),
     )
+
+    if settle:
+        _finish_sample(point, read_cpu, lambda: read_trace(gpu))
+    return point
 
 
 def _add(target, part):
@@ -152,9 +205,12 @@ class _Meter:
 
 
 class EnergyService:
-    def __init__(self, store, monitor, sampler, *, now=_now, interval=3.0, loop=None):
+    def __init__(
+        self, store, monitor, sampler, *, now=_now, interval=3.0, loop=None, final_sampler=None
+    ):
         self.store, self.monitor, self.sampler = store, monitor, sampler
         self.now, self.interval = now, interval
+        self.final_sampler = final_sampler or sampler
         self.session = uuid.uuid4().hex
         self.lock = threading.RLock()
         self.meters = {}
@@ -295,7 +351,7 @@ class EnergyService:
         if not targets:
             return
         try:
-            point = self.sampler()
+            point = self.final_sampler() if finalize else self.sampler()
         except Exception:
             _log.warning("Electricity sensors unavailable")
             point = dict(t=self.now(), mono=time.monotonic_ns() // 1000000, gpu=None, cpu=None)

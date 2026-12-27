@@ -29,6 +29,7 @@ def start_service(monitor, read_gpus):
             monitor,
             lambda: hardware_sample(read_gpus),
             loop=asyncio.get_running_loop(),
+            final_sampler=lambda: hardware_sample(read_gpus, settle=True),
         )
         service.start()
         return service

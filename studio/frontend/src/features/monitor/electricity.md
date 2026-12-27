@@ -10,7 +10,7 @@ A session lasts for the lifetime of the backend. Reopening a window or opening a
 
 The browser reads authenticated snapshots from `GET /api/energy`. These include current power, the active rate, dates in the meter’s time zone, a limited history for the current day and totals for each selectable period. A hidden tab stops refreshing its view. Showing it refreshes the snapshot. Disabling tracking slows display updates. These refreshes never advance the meter.
 
-The server keeps settings and daily totals in `energy/electricity.sqlite3` under the Studio data directory. One process owns the writer lock. The service checkpoints settled readings and attempts a final measurement on orderly shutdown. A crash or power loss can lose the current interval. Browser storage limits and background tab throttling do not affect server collection. The meter does not save prompts or responses.
+The server keeps settings and daily totals in `energy/electricity.sqlite3` under the Studio data directory. One process owns the writer lock. The service checkpoints settled readings and attempts a final measurement on orderly shutdown. It waits up to about 2.4 seconds for a fresh hardware reading and interpolates back to the shutdown boundary. The waiting period is excluded. Without a bracketing measurement the uncovered interval is reported as missing. A crash or power loss can lose the current interval. Browser storage limits and background tab throttling do not affect server collection. The meter does not save prompts or responses.
 
 ## Schedule
 
