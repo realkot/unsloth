@@ -259,3 +259,52 @@ def test_real_monitor_request_burst(rig, monkeypatch):
     assert total["tokens"] == total["pricedTokens"] == 3000
     assert len(mon.snapshot()) == 50
     assert "not persisted" not in str(store.load(OWNER))
+
+
+def test_shutdown_uses_next_publication_without_charging_wait(monkeypatch, rig):
+    from utils import energy_service
+
+    srv, hw, _ = rig
+    start = hw.t
+    hw.step()
+
+    def read_cpu(**kw):
+        yield_from = next(stamps)
+        return {
+            "sampled_at_ms": yield_from,
+            "power_draw_w": 50 if yield_from == start + 2000 else 90,
+        }
+
+    stamps = iter((start + 2000, start + 4000))
+    gpu = {"available": True, "devices": [{"power_draw_w": 100}]}
+
+    def trace(info):
+        end = 3000 if next(polled, True) else 2750
+        return [(start + i, 100) for i in range(0, end + 1, 250)]
+
+    polled = iter([False])
+    monkeypatch.setattr(energy_service, "_now", lambda: start + 3000)
+    monkeypatch.setattr(time, "monotonic_ns", lambda: hw.mono * 1000000)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    srv.final_sampler = lambda: hardware_sample(lambda: (gpu, {}), read_cpu, trace, settle=True)
+    srv.meters[OWNER].point["gpuSet"] = hardware_sample(
+        lambda: (gpu, {}), lambda **kw: {}, lambda g: []
+    )["gpuSet"]
+    srv.tick(finalize=True)
+    s = srv.view(OWNER)["totals"]["Today"]
+    assert s["seconds"] == 3 and s["missing"] == 0
+    assert s["cpu"] == pytest.approx((100 + 60) / 3600000)
+    assert s["gpu"] == pytest.approx(300 / 3600000)
+    assert srv.meters[OWNER].point["t"] == start + 3000
+
+
+def test_shutdown_without_fresh_cpu_does_not_invent_a_reading(monkeypatch):
+    from utils import energy_service
+
+    now = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(energy_service, "_now", lambda: 3000)
+    stale = lambda **kw: dict(sampled_at_ms=2000, power_draw_w=40)
+    p = hardware_sample(lambda: ({}, {}), stale, lambda _: [], settle=True)
+    assert p["cpuStamp"] == 2000 and 0 < now[0] < 2.6
