@@ -543,7 +543,8 @@ from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
-from routes.system_live import router as system_live_router
+from routes.energy import router as energy_router, start_service as start_energy_service
+from routes.system_live import router as system_live_router, cpu_telemetry, start_cpu_reader
 from routes.preview import router as preview_router
 from routes.editor_preview import (
     FRAME_UPLOAD_PATH,
@@ -980,6 +981,8 @@ async def lifespan(app: FastAPI):
 
     import time as _time
 
+    if _desktop_owner() is not None:
+        start_cpu_reader()
     global _startup_ml_warmup_features, _hardware_detection_requested
     # Before anything below opens studio.db.
     from storage.db_repair import repair_if_damaged
@@ -1262,7 +1265,16 @@ async def lifespan(app: FastAPI):
 
     _api_usage_writer_lease = _acquire_api_usage_writer()
     _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
-    yield
+    app.state.energy = start_energy_service(
+        _api_monitor,
+        lambda: _get_cached_system_gpu_info(_lifespan_log, max_age_s = 1.0),
+    )
+    try:
+        yield
+    finally:
+        if app.state.energy is not None:
+            app.state.energy.stop()
+            app.state.energy = None
 
     # Remove only this callback; a live sibling keeps the writer, and the last owner drains off-loop.
     _api_monitor.release_terminal_callback(_api_usage_callback_lease)
@@ -2467,6 +2479,7 @@ app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
 app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
+app.include_router(energy_router, prefix = "/api/energy", tags = ["energy"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
@@ -3445,6 +3458,8 @@ def get_system_info(
     refresh_memory: bool = False,
     gpu_max_age: Optional[float] = None,
     probe_media: bool = False,
+    gpu_power_history: bool = False,
+    cpu_power_history: bool = False,
 ):
     """Get system information.
 
@@ -3565,7 +3580,14 @@ def get_system_info(
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
 
+    history = {}
+    if gpu_power_history:
+        from utils import gpu_power
+
+        history["gpu_power_history"] = gpu_power.history(gpu_info)
+
     return {
+        **history,
         "memory_refreshed": refresh_memory,
         "platform": platform.platform(),
         "python_version": platform.python_version(),
@@ -3576,6 +3598,7 @@ def get_system_info(
             "logical_count": psutil.cpu_count(logical = True),
             "physical_count": psutil.cpu_count(logical = False),
             "usage_percent": _cpu_usage_percent(),
+            **cpu_telemetry(history = cpu_power_history or gpu_power_history),
             "frequency_mhz": cpu_freq_mhz,
         },
         "memory": {
