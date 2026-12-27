@@ -73,7 +73,8 @@ def _covers(prefix: str, path: str) -> bool:
 
 def _glob_hits(pattern: str, path: str) -> bool:
     """Mirrors pytest's --ignore-glob: fnmatch on the absolute path, with */ prepended."""
-    return fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(path, f"*/{pattern}")
+    # The runners use Linux globs. Windows normcase folds A-Z into a-z.
+    return fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(path, f"*/{pattern}")
 
 
 def _claiming_shards(path: str, shards: dict) -> list:
@@ -115,7 +116,7 @@ def _cross_paths() -> list:
 
 def _test_files() -> list:
     return sorted(
-        str(path.relative_to(_BACKEND_TESTS.parent))
+        path.relative_to(_BACKEND_TESTS.parent).as_posix()
         for path in _BACKEND_TESTS.rglob("test_*.py")
         if "__pycache__" not in path.parts
     )
