@@ -237,7 +237,8 @@ class EnergyStore:
     @contextmanager
     def _transaction(self, *, write = False):
         # A snapshot read must see the same revision for settings and all dates.
-        with closing(sqlite_gate.connect(self.path)) as conn, conn:
+        # A long wait here would block the shared sampler and its shutdown retry.
+        with closing(sqlite_gate.connect(self.path, timeout = 0.5)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield conn
 
@@ -277,14 +278,23 @@ class EnergyStore:
         expected: int,
         *,
         replace_days: bool = False,
+        delete_range: tuple[str, str] | None = None,
     ) -> None:
-        """Upsert only supplied days. Delete absent dates only for a full archive replacement."""
+        """Commit a delta, with an optional bounded deletion, or replace the archive on import."""
         _scope(scope)
         _uint(expected)
+        if delete_range is not None:
+            _check(not replace_days and isinstance(delete_range, tuple) and len(delete_range) == 2)
+            first, last = delete_range
+            if first != "0000-01-01":
+                _day(first)
+            _check(first <= _day(last))
         d = validate_import(disk)
         revision = d["revision"]
         _check(revision > 0)
         rows = d["history"].pop("days")
+        if delete_range is not None:
+            _check(not any(first <= key <= last for key in rows))
         records = [(*scope, key, _pack(row)) for key, row in rows.items()]
         plan, history = _pack(d["plan"]), _pack(d["history"])
         with self._transaction(write = True) as db:
@@ -298,7 +308,12 @@ class EnergyStore:
             if (
                 current
                 and revision == expected
-                and (replace_days or current[1] != d["timezone"] or current[2] != plan)
+                and (
+                    replace_days
+                    or delete_range is not None
+                    or current[1] != d["timezone"]
+                    or current[2] != plan
+                )
             ):
                 raise Conflict("Electricity revision did not advance")
             db.execute(
@@ -310,6 +325,11 @@ class EnergyStore:
             )
             if replace_days:
                 db.execute("DELETE FROM energy_days WHERE account = ? AND subject = ?", scope)
+            elif delete_range is not None:
+                db.execute(
+                    "DELETE FROM energy_days WHERE account = ? AND subject = ? AND day BETWEEN ? AND ?",
+                    (*scope, *delete_range),
+                )
             db.executemany(
                 "INSERT INTO energy_days VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(account, subject, day) DO UPDATE SET totals = excluded.totals "

@@ -442,3 +442,130 @@ def test_dst_jump_uses_each_local_tariff_and_actual_elapsed_time(month, day, hou
     assert s["seconds"] == 3
     assert s["missing"] == 0
     assert s["cost"] * J == pytest.approx(210 * (5 + rate))
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_sensor_loss_keeps_the_measured_prefix_independent_of_request_edges(device):
+    # The two sensors end at different times. Coverage before a fault must
+    # not depend on whether a request happened to end at the last reading.
+    cpu, gpu = (2800, 2600) if device == "cpu" else (2000, 2800)
+    mid = point(3000, cpu, gpuTrace = [(T + i, 40) for i in range(0, gpu + 1, 200)])
+    for events in ([], [request(2650, 2800)]):
+        h = new_book()
+        tick(h, point(0), mid, events)
+        tick(h, mid, point(6000, **{device: None}))
+        s = today(h)
+        assert s["seconds"] == pytest.approx(2.8)
+        assert s["missing"] == pytest.approx(3.2)
+        assert s[device] * J == pytest.approx(2.8 * (100 if device == "cpu" else 40))
+        assert s["kwh"] * J == pytest.approx(392)
+
+
+def test_adjacent_nvml_buffers_with_no_shared_knot_keep_the_pulse():
+    h = new_book()
+    mid = point(3000, 2000, gpuTrace = [(T + i, 40) for i in range(0, 3001, 100)])
+    # The new 8 s ring starts 200 ms after the last known GPU publication.
+    trace = [(T + i, 340 if 4000 <= i <= 6000 else 40) for i in range(3200, 11201, 100)]
+    tick(h, point(0), mid)
+    tick(h, mid, point(11200, 11000, gpuTrace = trace), [request(4000, 6000)])
+    assert h["generation"]["gpu"] * J == pytest.approx(680)
+    assert today(h)["gpu"] * J == pytest.approx(440 + 300 * 2.1)
+
+
+def test_replayed_poll_preserves_unsettled_tokens_and_original_tariff():
+    h = new_book()
+    mid = point(3000, 2000)
+    new = dict(PLAN, rates = ["2"])
+    tick(h, point(0), mid, [request(2200, 2800)], new, edits = [dict(at = T + 3000, before = PLAN)])
+    tick(h, point(0), mid, plan = new)
+    tick(h, mid, point(6000), plan = new)
+    assert today(h)["seconds"] == 6
+    assert today(h)["tokens"] == today(h)["pricedTokens"] == 50
+    assert today(h)["cost"] * J == pytest.approx(420 * (10 + 2))
+
+
+def test_gap_applies_the_original_monotonic_scale_to_each_unsettled_poll():
+    h = new_book()
+    mid = {**point(3000, 2000), "mono": 3900}
+    tick(h, point(0), mid)
+    tick(h, mid, {**point(23000), "mono": 23900})
+    assert today(h)["seconds"] == pytest.approx(2.6)
+    assert today(h)["missing"] == pytest.approx(21.3)
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_late_overlapping_request_excludes_only_its_group(active):
+    h = new_book()
+    mid = point(3000)
+    plain = request(100, 400, 3, "plain")
+    main = request(1500, 3000 if active else 2800, None if active else 15, "main")
+    late = request(1100, 2600, 10, "late")
+    tick(h, point(0), mid, [plain, main])
+    tick(h, mid, point(6000), [late, request(1500, 4000, 15, "main")] if active else [late])
+    s = today(h)
+    assert s["tokens"] == 28
+    assert s["pricedTokens"] == 3
+    assert s["genSeconds"] == pytest.approx(0.3)
+    assert s["genCost"] * J == pytest.approx(420)
+    assert h["generation"]["tokens"] == 25
+    assert h["generation"]["incomplete"]
+    assert s["seconds"] == 6
+
+
+@pytest.mark.parametrize("mode, component, watts", [("cpu", "gpu", 40), ("gpu", "cpu", 100)])
+def test_delayed_diagnostics_respect_fractional_request_edges(mode, component, watts):
+    plan = dict(PLAN, mode = mode)
+    h = new_book()
+    trace = [(T + i, 40) for i in range(-250, 6001, 250)]
+    mid = point(
+        3000,
+        2000 if mode == "gpu" else 3000,
+        gpuTrace = trace[:-12] if mode == "gpu" else trace[:-13],
+    )
+    tick(h, point(0), mid, [request(2800.125, 2930.875)], plan)
+    tick(h, mid, point(6000, gpuTrace = trace), plan = plan)
+    assert h["generation"][component] * J == pytest.approx(watts * 0.13075)
+    assert h["end"] == T + 2931
+    assert h["start"] == T + 2800
+
+
+def test_late_crossing_revokes_an_earlier_quote_once_and_keeps_newer_prices():
+    h = new_book()
+    requests = [request(-1300, -500, 7), request(-600, 500, 8, "b"), request(600, 1100, 9, "c")]
+    tick(h, point(-2000), point(2000), requests)
+    assert today(h)["carriedTokens"] == 7
+    late = request(-100, 300, 11, "late")
+    tick(h, point(2000), point(5000), [late])
+    tick(h, point(5000), point(8000), [late])
+    for s in (today(h), h["days"]["2026-01-02"]["run"]):
+        assert s["tokens"] == 28
+        assert s["pricedTokens"] == 9
+        assert s["carriedTokens"] == 0
+        assert "crossing" not in s
+        assert s["genSeconds"] == pytest.approx(0.5)
+        assert s["genCost"] * J == pytest.approx(700)
+    assert h["generation"]["tokens"] == 9
+    assert not h["generation"]["incomplete"]
+
+
+def test_resume_after_clock_rollback_during_disable_starts_a_new_baseline():
+    h = new_book()
+    tick(h, point(0), point(3000), finalize = True)
+    tick(h, point(-4000), point(-1000), [request(-2000, -1100)])
+    s = h["days"]["2026-01-01"]["sum"]
+    assert s["seconds"] == 3
+    assert s["missing"] == 0
+    assert s["pricedTokens"] == 50
+
+
+def test_full_buffer_of_late_parallel_completions_removes_no_extra_energy():
+    h = new_book()
+    original = [request(2 * i + 1, 2 * i + 2, 1, str(i)) for i in range(1024)]
+    late = [request(2 * i + 1.25, 2 * i + 1.5, 2, "late" + str(i)) for i in range(1024)]
+    tick(h, point(0), point(3000), original)
+    tick(h, point(3000), point(6000), late)
+    s = today(h)
+    assert s["tokens"] == 3072
+    assert s["pricedTokens"] == s["genSeconds"] == s["genCost"] == 0
+    assert s["kwh"] * J == pytest.approx(840)
+    assert s["cost"] * J == pytest.approx(8400)

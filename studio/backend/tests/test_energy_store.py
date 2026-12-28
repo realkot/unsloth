@@ -354,3 +354,39 @@ def test_stale_settings_and_archive_replacement_require_a_new_revision(tmp_path)
         with pytest.raises(Conflict):
             db.save(OWNER, d, 1, replace_days = field == "days")
         assert db.load(OWNER) == disk(2)
+
+
+def test_range_delete_atomic_with_later_day_correction_and_revision(tmp_path):
+    db = EnergyStore(tmp_path / "meter.db")
+    other = ("other", OWNER[1])
+    for scope in (OWNER, other):
+        db.save(scope, disk(3), 0)
+    edited = disk(3)
+    deleted = ("2025-01-01", "2025-01-02")
+    retained = edited["history"]["days"]["2025-01-03"]
+    retained["sum"].update(genCost = 0, pricedTokens = 0, partialTokens = True)
+    edited["history"]["days"] = {"2025-01-03": retained}
+    with pytest.raises(Conflict):
+        db.save(OWNER, edited, 1, delete_range = deleted)
+    edited["revision"] = 2
+    with closing(sqlite_gate.connect(db.path)) as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_day BEFORE UPDATE ON energy_days "
+            "BEGIN SELECT RAISE(ABORT, 'out of space'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.save(OWNER, edited, 1, delete_range = deleted)
+    assert db.load(OWNER) == disk(3)
+    with closing(sqlite_gate.connect(db.path)) as conn:
+        conn.execute("DROP TRIGGER fail_day")
+    db.save(OWNER, edited, 1, delete_range = deleted)
+    assert db.load(OWNER) == edited and db.load(other) == disk(3)
+
+
+def test_delete_range_rejects_stale_day_payload(tmp_path):
+    db = EnergyStore(tmp_path / "meter.db")
+    db.save(OWNER, disk(3), 0)
+    edited = dict(disk(1), revision = 2)
+    with pytest.raises(ValueError):
+        db.save(OWNER, edited, 1, delete_range = ("0000-01-01", "2025-01-01"))
+    assert db.load(OWNER) == disk(3)

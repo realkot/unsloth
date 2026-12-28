@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import sqlite3
 import threading
 import time
 import uuid
@@ -27,13 +28,13 @@ from utils.energy_store import (
 
 _log = logging.getLogger(__name__)
 _DEFAULT = dict(
-    currency="RUB",
-    mode="gpu",
-    enabled=False,
-    extra=0,
-    efficiency=100,
-    rates=[""],
-    slots=[dict(start="00:00", zone=0)],
+    currency = "RUB",
+    mode = "gpu",
+    enabled = False,
+    extra = 0,
+    efficiency = 100,
+    rates = [""],
+    slots = [dict(start = "00:00", zone = 0)],
 )
 
 
@@ -76,32 +77,44 @@ def _finish_sample(point, read_cpu, read_trace):
                 want_gpu = False
         if want_cpu:
             try:
-                cpu = read_cpu(history=True)
+                cpu = read_cpu(history = True)
                 ts, power = cpu.get("sampled_at_ms"), _watts(cpu.get("power_draw_w"))
             except Exception:
-                break
+                want_cpu = False
+                continue
             if ts is None or power is None or ts < stamp or ts - stamp > 3000:
-                break
+                want_cpu = False
+                continue
             if ts < end:
                 if ts > stamp:
                     stamp, watts = ts, power
-                    point.update(cpuStamp=stamp, cpu=watts, cpuTrace=cpu.get("power_history", []))
+                    point.update(cpuStamp = stamp, cpu = watts, cpuTrace = cpu.get("power_history", []))
                 continue
             # Interpolate between actual publications either side of the
             # cutoff. Include the old endpoint if it was itself a new knot.
             prefix = [(t, w) for t, w in point["cpuTrace"] if t < stamp]
             point.update(
-                cpuStamp=end,
-                cpu=watts + (power - watts) * (end - stamp) / (ts - stamp),
-                cpuTrace=[*prefix, (stamp, watts)],
+                cpuStamp = end,
+                cpu = watts + (power - watts) * (end - stamp) / (ts - stamp),
+                cpuTrace = [*prefix, (stamp, watts)],
             )
             want_cpu = False
 
 
-def hardware_sample(read_gpus, read_cpu=None, read_trace=None, *, settle=False):
+def hardware_sample(
+    read_gpus,
+    read_cpu = None,
+    read_trace = None,
+    *,
+    settle = False,
+):
     """Use the same physical sensors as /system without polling the HTTP API."""
     if read_cpu is None:
-        from routes.system_live import cpu_telemetry as read_cpu
+        # A GPU-only installation may have no package telemetry provider.
+        try:
+            from routes.system_live import cpu_telemetry as read_cpu
+        except ImportError:
+            pass
     if read_trace is None:
         from utils.gpu_power import history as read_trace
     gpu, cpu, trace = {}, {}, []
@@ -110,11 +123,12 @@ def hardware_sample(read_gpus, read_cpu=None, read_trace=None, *, settle=False):
         gpu = main if main.get("available") else fallback or {}
         trace = read_trace(gpu)
     except Exception:
-        _log.debug("Electricity GPU sample unavailable", exc_info=True)
+        _log.debug("Electricity GPU sample unavailable", exc_info = True)
     try:
-        cpu = read_cpu(history=True)
+        if read_cpu is not None:
+            cpu = read_cpu(history = True)
     except Exception:
-        _log.debug("Electricity CPU sample unavailable", exc_info=True)
+        _log.debug("Electricity CPU sample unavailable", exc_info = True)
     devices = gpu.get("devices") or [] if gpu.get("available") else []
     draws = [_watts(device.get("power_draw_w")) for device in devices]
     keys = sorted(
@@ -128,14 +142,14 @@ def hardware_sample(read_gpus, read_cpu=None, read_trace=None, *, settle=False):
     )
     stamp = cpu.get("sampled_at_ms")
     point = dict(
-        t=_now(),
-        mono=time.monotonic_ns() // 1_000_000,
-        cpu=_watts(cpu.get("power_draw_w")),
-        cpuStamp=stamp,
-        cpuTrace=cpu.get("power_history", []),
-        gpu=sum(draws) if draws and None not in draws else None,
-        gpuTrace=trace,
-        gpuSet=json.dumps([gpu.get("backend"), gpu.get("backend_cuda_visible_devices"), keys]),
+        t = _now(),
+        mono = time.monotonic_ns() // 1_000_000,
+        cpu = _watts(cpu.get("power_draw_w")),
+        cpuStamp = stamp,
+        cpuTrace = cpu.get("power_history", []),
+        gpu = sum(draws) if draws and None not in draws else None,
+        gpuTrace = trace,
+        gpuSet = json.dumps([gpu.get("backend"), gpu.get("backend_cuda_visible_devices"), keys]),
     )
 
     if settle:
@@ -172,11 +186,11 @@ class _Meter:
     disk: dict
     point: dict | None = None
     cursor: str | None = None
-    future: list = field(default_factory=list)
-    dirty: set = field(default_factory=set)
+    future: list = field(default_factory = list)
+    dirty: set = field(default_factory = set)
     error: bool = False
     busy: bool = False
-    cache: dict = field(default_factory=dict)
+    cache: dict = field(default_factory = dict)
 
     def totals(self, today, session):
         # Exclude today from the cache. Most ticks only touch this one day.
@@ -191,7 +205,7 @@ class _Meter:
                     _add(totals["Month"], row["sum"])
                 if row["session"] == session:
                     _add(totals["Session"], row["run"])
-            self.cache = dict(day=today, totals=totals)
+            self.cache = dict(day = today, totals = totals)
         out = {k: dict(s) for k, s in self.cache["totals"].items()}
         current = book["days"].get(today)
         if current:
@@ -206,7 +220,15 @@ class _Meter:
 
 class EnergyService:
     def __init__(
-        self, store, monitor, sampler, *, now=_now, interval=3.0, loop=None, final_sampler=None
+        self,
+        store,
+        monitor,
+        sampler,
+        *,
+        now = _now,
+        interval = 3.0,
+        loop = None,
+        final_sampler = None,
     ):
         self.store, self.monitor, self.sampler = store, monitor, sampler
         self.now, self.interval = now, interval
@@ -215,10 +237,11 @@ class EnergyService:
         self.lock = threading.RLock()
         self.meters = {}
         self.closed = threading.Event()
-        self.thread = threading.Thread(target=self._run, name="studio-energy", daemon=True)
+        self.thread = threading.Thread(target = self._run, name = "studio-energy", daemon = True)
         self.lease = None
         self.loop = loop
         self.active = set(store.active())
+        self.settling = set()
 
     def start(self):
         # A sibling Desktop/web backend must not charge the same SQLite archive.
@@ -226,15 +249,18 @@ class EnergyService:
         try:
             if os.name == "nt":
                 import msvcrt
-
                 handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
-
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.lease = handle
-            self.thread.start()
+            with self.lock:
+                # Another writer may have changed settings between construction
+                # and the handover. Never start from a pre-lease snapshot.
+                self.active = set(self.store.active())
+                self.meters.clear()
+                self.lease = handle
+                self.thread.start()
         except BaseException:
             handle.close()
             raise
@@ -242,7 +268,7 @@ class EnergyService:
     def stop(self):
         self.closed.set()
         if self.thread.is_alive():
-            self.thread.join(timeout=5)
+            self.thread.join(timeout = 5)
         if self.thread.is_alive():
             _log.warning("Final electricity checkpoint is still pending")
 
@@ -257,8 +283,9 @@ class EnergyService:
                         self.interval - (time.monotonic() - start),
                     )
                 )
-            self.tick(finalize=True)
+            self.tick(finalize = True)
         finally:
+            self.closed.set()
             self.lease.close()
 
     def _get(self, scope):
@@ -266,12 +293,19 @@ class EnergyService:
             disk = self.store.load(scope)
             if disk is None:
                 disk = dict(
-                    plan=deepcopy(_DEFAULT), timezone="local", revision=0, history=new_book()
+                    plan = deepcopy(_DEFAULT), timezone = "local", revision = 0, history = new_book()
                 )
             self.meters[scope] = _Meter(disk)
         return self.meters[scope]
 
-    def _advance(self, scope, meter, sample, finalize=False, edits=()):
+    def _advance(
+        self,
+        scope,
+        meter,
+        sample,
+        finalize = False,
+        edits = (),
+    ):
         previous = meter.point
         if previous and sample["mono"] <= previous["mono"] and not finalize:
             return
@@ -289,9 +323,8 @@ class EnergyService:
             done = end is not None
             if (
                 done
-                and not finalize
                 and end * 1000 > sample["t"]
-                and end * 1000 <= sample["t"] + 1000
+                and end * 1000 <= max(sample["t"] + 1000, self.now())
             ):
                 # The terminal callback arrived between reading the sensor and taking the cursor.
                 future.append(row)
@@ -301,12 +334,12 @@ class EnergyService:
             busy |= not done
             events.append(
                 dict(
-                    id=row["id"],
-                    start=start,
-                    end=end * 1000 if done else sample["t"],
-                    done=done,
-                    tokens=(row["completion_tokens"] or 0) if done else 0,
-                    partial=done
+                    id = row["id"],
+                    start = start,
+                    end = end * 1000 if done else sample["t"],
+                    done = done,
+                    tokens = (row["completion_tokens"] or 0) if done else 0,
+                    partial = done
                     and (row["status"] != "completed" or row["completion_tokens"] is None),
                 )
             )
@@ -320,10 +353,10 @@ class EnergyService:
                 sample,
                 self.session,
                 events,
-                uncertain=uncertain,
-                tz=get_timezone(disk["timezone"]),
-                finalize=finalize,
-                edits=edits,
+                uncertain = uncertain,
+                tz = get_timezone(disk["timezone"]),
+                finalize = finalize,
+                edits = edits,
             )
             meter.dirty.update(book["_dirty"])
             if any(k != meter.cache.get("day") for k in book["_dirty"]):
@@ -335,93 +368,124 @@ class EnergyService:
             future,
         )
 
-    def _save(self, scope, meter, expected, replace=False):
+    def _save(
+        self,
+        scope,
+        meter,
+        expected,
+        replace = False,
+        dates = None,
+    ):
         disk = meter.disk
         if not replace:
             book = disk["history"]
             days = {k: book["days"][k] for k in meter.dirty if k in book["days"]}
             disk = {**disk, "history": {**book, "days": days}}
-        self.store.save(scope, disk, expected, replace_days=replace)
+        self.store.save(scope, disk, expected, replace_days = replace, delete_range = dates)
         meter.dirty.clear()
         meter.error = False
 
-    def tick(self, finalize=False):
+    def _sample(self, finalize = False):
+        try:
+            return self.final_sampler() if finalize else self.sampler()
+        except Exception:
+            _log.warning("Electricity sensors unavailable")
+            return dict(t = self.now(), mono = time.monotonic_ns() // 1000000, gpu = None, cpu = None)
+
+    def tick(self, finalize = False):
         with self.lock:
             targets = list(self.active)
         if not targets:
             return
-        try:
-            point = self.final_sampler() if finalize else self.sampler()
-        except Exception:
-            _log.warning("Electricity sensors unavailable")
-            point = dict(t=self.now(), mono=time.monotonic_ns() // 1000000, gpu=None, cpu=None)
+        point = self._sample(finalize)
         for scope in targets:
             with self.lock:
-                if scope not in self.active:
+                if scope not in self.active or (not finalize and scope in self.settling):
                     continue
                 try:
                     meter = self._get(scope)
                     self._advance(scope, meter, point, finalize)
                     if meter.dirty or meter.error or finalize:
-                        self._save(scope, meter, meter.disk["revision"])
+                        try:
+                            self._save(scope, meter, meter.disk["revision"])
+                        except (OSError, sqlite3.OperationalError):
+                            if not finalize:
+                                raise
+                            # No next tick on shutdown. Retry the identical checkpoint,
+                            # without polling sensors or charging the interval again.
+                            self._save(scope, meter, meter.disk["revision"])
                 except Exception as exc:
                     meter = self.meters.get(scope)
-                    if not meter or not meter.error:
+                    if finalize:
+                        _log.warning("Final electricity checkpoint failed (%s)", type(exc).__name__)
+                    elif not meter or not meter.error:
                         _log.warning(
                             "Unable to checkpoint electricity (%s), will retry", type(exc).__name__
                         )
                     if meter:
                         meter.error = True
 
-    def _edit(self, scope, expected, *, imported=None, plan=None, timezone=None, dates=None):
+    def _editable(
+        self,
+        scope,
+        expected,
+        settling = False,
+    ):
+        if self.closed.is_set():
+            raise RuntimeError("Electricity service stopped")
+        if type(expected) is not int or expected < 0:
+            raise ValueError("Invalid revision")
+        prev = self._get(scope)
+        if expected != prev.disk["revision"] or (scope in self.settling and not settling):
+            raise Conflict("Electricity settings changed")
+        return prev
+
+    def _edit(
+        self,
+        scope,
+        expected,
+        *,
+        imported = None,
+        plan = None,
+        timezone = None,
+        dates = None,
+        boundary = None,
+    ):
         with self.lock:
-            prev = self._get(scope)
-            if type(expected) is not int or expected < 0:
-                raise ValueError("Invalid revision")
-            if expected != prev.disk["revision"]:
-                raise Conflict("Electricity settings changed")
+            prev = self._editable(scope, expected, settling = boundary is not None)
             disk = prev.disk
             old = disk["plan"]
-            if plan is not None:
-                if old["currency"] != plan["currency"] and any(
-                    row["sum"]["cost"] > 0 for row in disk["history"]["days"].values()
-                ):
-                    raise MeterCurrency()
             # Copy only for explicit edits, never on a three-second tick. Leave the live
             # checkpoint and cursor intact if committing the proposed change fails.
             meter = _Meter(imported) if imported else deepcopy(prev)
             disk = meter.disk
             if old["enabled"]:
-                point = self.sampler()
-                if (
-                    plan
-                    and plan["enabled"]
-                    and disk["timezone"] == timezone
-                    and plan["currency"] == old["currency"]
-                ):
+                point = boundary if boundary is not None else self._sample()
+                if plan is not None and boundary is None:
                     # Keep open request groups and delayed sensor curves intact through rate edits.
                     disk["plan"] = plan
-                    self._advance(scope, meter, point, edits=[dict(at=point["t"], before=old)])
+                    self._advance(scope, meter, point, edits = [dict(at = point["t"], before = old)])
                 else:
-                    self._advance(scope, meter, point, finalize=not dates)
+                    self._advance(scope, meter, point, finalize = boundary is not None)
             if dates:
-                boundary = meter.point["t"] if meter.point else self.now()
-                erase(disk["history"], *dates, at=boundary, tz=get_timezone(disk["timezone"]))
+                at = meter.point["t"] if meter.point else self.now()
+                erase(disk["history"], *dates, at = at, tz = get_timezone(disk["timezone"]))
+                meter.dirty.update(disk["history"]["_dirty"])
                 meter.cache.clear()
             if plan is not None:
                 if old["currency"] != plan["currency"] and any(
                     row["sum"]["cost"] > 0 for row in disk["history"]["days"].values()
                 ):
                     raise MeterCurrency()
-                disk.update(plan=plan, timezone=timezone)
+                disk.update(plan = plan, timezone = timezone)
                 meter.cache.clear()
             if disk["plan"]["enabled"]:
                 if not old["enabled"]:
-                    self._advance(scope, meter, self.sampler())
+                    self._advance(scope, meter, self._sample())
             else:
                 meter.point, meter.cursor, meter.future, meter.busy = None, None, [], False
             disk["revision"] = expected + 1
-            self._save(scope, meter, expected, replace=dates is not None or imported is not None)
+            self._save(scope, meter, expected, replace = imported is not None, dates = dates)
             self.meters[scope] = meter
             if disk["plan"]["enabled"]:
                 self.active.add(scope)
@@ -430,12 +494,34 @@ class EnergyService:
             return self.view(scope)
 
     def configure(self, scope, plan, timezone, expected):
-        return self._edit(
-            scope, expected, plan=validate_plan(plan), timezone=validate_timezone(timezone)
-        )
+        plan = validate_plan(plan)
+        timezone = validate_timezone(timezone)
+        with self.lock:
+            disk = self._editable(scope, expected).disk
+            old = disk["plan"]
+            if old["currency"] != plan["currency"] and any(
+                row["sum"]["cost"] > 0 for row in disk["history"]["days"].values()
+            ):
+                raise MeterCurrency()
+            if not old["enabled"] or (
+                plan["enabled"]
+                and disk["timezone"] == timezone
+                and plan["currency"] == old["currency"]
+            ):
+                return self._edit(scope, expected, plan = plan, timezone = timezone)
+            # Do not let a regular tick charge past the cutoff or block other
+            # accounts while waiting for a delayed hardware publication.
+            self.settling.add(scope)
+        try:
+            return self._edit(
+                scope, expected, plan = plan, timezone = timezone, boundary = self._sample(finalize = True)
+            )
+        finally:
+            with self.lock:
+                self.settling.discard(scope)
 
     def migrate(self, scope, disk):
-        return self._edit(scope, 0, imported=validate_import(disk))
+        return self._edit(scope, 0, imported = validate_import(disk))
 
     def delete(self, scope, first, last, expected):
         for key in (first, last):
@@ -445,7 +531,7 @@ class EnergyService:
                 or (key != "0000-01-01" and date.fromisoformat(key).isoformat() != key)
             ):
                 raise ValueError("Invalid date")
-        return self._edit(scope, expected, dates=(first, last))
+        return self._edit(scope, expected, dates = (first, last))
 
     def view(self, scope):
         with self.lock:
@@ -474,17 +560,17 @@ class EnergyService:
                 sample = None
             return deepcopy(
                 dict(
-                    initialized=disk["revision"] > 0,
-                    plan=disk["plan"],
-                    revision=disk["revision"],
-                    timezone=disk["timezone"],
-                    today=today,
-                    session=self.session,
-                    history=history,
-                    totals=meter.totals(today, self.session),
-                    sample=sample,
-                    rate=_tariff(disk["plan"], now, tz),
-                    error=meter.error,
-                    busy=meter.busy,
+                    initialized = disk["revision"] > 0,
+                    plan = disk["plan"],
+                    revision = disk["revision"],
+                    timezone = disk["timezone"],
+                    today = today,
+                    session = self.session,
+                    history = history,
+                    totals = meter.totals(today, self.session),
+                    sample = sample,
+                    rate = _tariff(disk["plan"], now, tz),
+                    error = meter.error,
+                    busy = meter.busy,
                 )
             )

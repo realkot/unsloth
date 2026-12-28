@@ -22,14 +22,13 @@ _log = logging.getLogger(__name__)
 
 def start_service(monitor, read_gpus):
     from utils.paths import studio_root
-
     try:
         service = EnergyService(
             EnergyStore(studio_root() / "energy" / "electricity.sqlite3"),
             monitor,
             lambda: hardware_sample(read_gpus),
-            loop=asyncio.get_running_loop(),
-            final_sampler=lambda: hardware_sample(read_gpus, settle=True),
+            loop = asyncio.get_running_loop(),
+            final_sampler = lambda: hardware_sample(read_gpus, settle = True),
         )
         service.start()
         return service
@@ -49,7 +48,7 @@ def _access(request: Request, subject: str = Depends(get_current_subject)):
     return service, (account.account_id, subject), account.is_owner
 
 
-async def _body(request, limit=256 * 1024):
+async def _body(request, limit = 256 * 1024):
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise HTTPException(415, "Expected JSON")
     data = bytearray()
@@ -58,7 +57,9 @@ async def _body(request, limit=256 * 1024):
             raise HTTPException(413, "Electricity request too large")
         data.extend(chunk)
     try:
-        obj = json.loads(data)
+        # Multi-year imports can be tens of MiB. Keep their decoding off the
+        # inference event loop without a second thread hop for small edits.
+        obj = await run_in_threadpool(json.loads, data) if len(data) > 65536 else json.loads(data)
     except (ValueError, RecursionError):
         obj = None
     if not isinstance(obj, dict):
@@ -71,7 +72,7 @@ def _response(access, action, *args):
     try:
         data = getattr(service, action)(scope, *args)
         data["canImport"] = owner and not data["initialized"]
-        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+        return JSONResponse(data, headers = {"Cache-Control": "no-store"})
     except Conflict as exc:
         raise HTTPException(409, "Reload electricity settings") from exc
     except MeterCurrency as exc:
@@ -84,12 +85,12 @@ def _response(access, action, *args):
 
 
 @router.get("")
-def snapshot(access=Depends(_access)):
+def snapshot(access = Depends(_access)):
     return _response(access, "view")
 
 
 @router.put("/settings")
-async def configure(request: Request, access=Depends(_access)):
+async def configure(request: Request, access = Depends(_access)):
     obj = await _body(request)
     return await run_in_threadpool(
         _response, access, "configure", obj.get("plan"), obj.get("timezone"), obj.get("expected")
@@ -97,7 +98,7 @@ async def configure(request: Request, access=Depends(_access)):
 
 
 @router.post("/delete")
-async def remove(request: Request, access=Depends(_access)):
+async def remove(request: Request, access = Depends(_access)):
     obj = await _body(request)
     return await run_in_threadpool(
         _response, access, "delete", obj.get("from"), obj.get("to"), obj.get("expected")
@@ -105,7 +106,7 @@ async def remove(request: Request, access=Depends(_access)):
 
 
 @router.post("/import")
-async def migrate(request: Request, access=Depends(_access)):
+async def migrate(request: Request, access = Depends(_access)):
     if not access[2]:
         raise HTTPException(403, "Only the signed-in owner can import a desktop archive")
     obj = await _body(request, 32 * 1024 * 1024)

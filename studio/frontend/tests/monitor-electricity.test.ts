@@ -24,7 +24,38 @@ import {
   erase,
   watts,
   perThousand,
+  report,
+  sensorEnergy,
 } from "../src/features/monitor/electricity.ts";
+test("the latest generation never reuses a previous group's price during warm-up", () => {
+  const prior = { ...book().generation, cost: 0.1, genSeconds: 2, genCost: 0.1, tokens: 10 };
+  const warming = report(prior, "Generation", true, false);
+  assert.equal(warming.sum.tokens, 0);
+  assert.equal(warming.sum.cost, 0);
+  assert.equal(warming.genCost, null);
+  assert.equal(warming.tokenPrice, null);
+  const pending = report(prior, "Generation", false, true);
+  assert.equal(pending.sum.tokens, 10);
+  assert.equal(pending.genCost, null);
+  assert.equal(pending.tokenPrice, null);
+  for (const ready of [report(prior, "Generation", false), report(prior, "Session", true, true)]) {
+    assert.equal(ready.genCost, 0.1);
+    assert.equal(ready.tokenPrice, 10);
+  }
+  assert.equal(report({ ...prior, incomplete: true }, "Generation", false).genCost, null);
+  assert.equal(report({ ...prior, genCost: 0 }, "Generation", false).genCost, 0);
+});
+
+test("zero consumption differs from a sensor missing outside the selected meter", () => {
+  const zero = { ...book().generation, seconds: 3, meter: "gpu/0/100" };
+  assert.equal(sensorEnergy(zero, "cpu"), null);
+  assert.equal(sensorEnergy(zero, "gpu"), 0);
+  assert.equal(sensorEnergy({ ...zero, meter: "both/10/85" }, "cpu"), 0);
+  assert.equal(sensorEnergy({ ...zero, meter: "cpu/10/85" }, "gpu"), null);
+  assert.equal(sensorEnergy({ ...zero, cpu: 0.05 }, "cpu"), 0.05);
+  assert.equal(sensorEnergy({ ...zero, seconds: 0 }, "gpu"), null);
+});
+
 const p = {
   ...initial,
   mode: "both" as const,

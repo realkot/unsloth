@@ -125,3 +125,72 @@ def test_missing_nvml_backs_off(monkeypatch):
     reader._run()
     assert reader.snapshot() == []
     assert not reader.running
+
+
+def test_invalid_power_reading_cannot_inject_megawatts(monkeypatch):
+    from utils import gpu_power
+
+    class Samples(Driver):
+        def nvmlDeviceGetSamples(self, handle, field, after, kind, count, batch):
+            kind._obj.value = 1
+            count._obj.value = 4
+            for i, power in enumerate((56000, 0xFFFFFFFF, 0, 210500)):
+                batch[i].timestamp = 9800000 + i * 50000
+                batch[i].milliwatts = power
+            return 0
+
+    driver = Samples()
+    reader = gpu_power._Reader()
+    reader.running = True
+    reader.expires = 11
+    now = [1]
+    result = []
+
+    def sleep(_):
+        result.extend(reader.snapshot())
+        now[0] += 12
+
+    monkeypatch.setattr(gpu_power, "_open_driver", lambda: driver)
+    monkeypatch.setattr(
+        gpu_power,
+        "time",
+        SimpleNamespace(monotonic = lambda: now[0], time_ns = lambda: 10_000_000_000, sleep = sleep),
+    )
+    reader._run()
+    assert driver.closed == 1
+    assert result == [(9800, 56), (9900, 0), (9950, 210.5)]
+
+
+def test_gpu_snapshot_discards_expired_data_even_while_driver_is_idle(monkeypatch):
+    from utils import gpu_power
+
+    class Samples(Driver):
+        def nvmlDeviceGetSamples(self, *args):
+            if now[0] == 1:
+                return super().nvmlDeviceGetSamples(*args)
+            return 6  # NVML_ERROR_NOT_FOUND
+
+    now, wall = [1], [10_000_000_000]
+    reader = gpu_power._Reader()
+    reader.running = True
+    reader.expires = 11
+    snapshots = []
+
+    def sleep(_):
+        if now[0] == 1:
+            now[0] += 7.85
+            wall[0] += 7_850_000_000
+        else:
+            snapshots.append(reader.snapshot())
+            wall[0] -= 12_000_000_000
+            snapshots.append(reader.snapshot())
+            now[0] += 12
+
+    monkeypatch.setattr(gpu_power, "_open_driver", Samples)
+    monkeypatch.setattr(
+        gpu_power,
+        "time",
+        SimpleNamespace(monotonic = lambda: now[0], time_ns = lambda: wall[0], sleep = sleep),
+    )
+    reader._run()
+    assert snapshots == [[(9900, 345.125)], []]

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Short-lived power samples for the browser meter. No prices or requests."""
+"""Bounded NVML power history shared by Studio's energy service and Monitor."""
 
 import ctypes as ct
 import sys
@@ -25,7 +25,7 @@ def _open_driver():
 
 
 class _Reader:
-    """One bounded driver history per server, regardless of tab count."""
+    """Keep a single reader alive while any consumer requests samples."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -45,6 +45,13 @@ class _Reader:
                     threading.Thread(target = self._run, name = "gpu-power", daemon = True).start()
                 except RuntimeError:
                     self._stop()
+            # A stalled driver or a clock adjustment may leave this buffer
+            # untouched for several polls. Never return points from another epoch.
+            wall_ms = time.time_ns() / 1_000_000
+            if self.samples and self.samples[-1][0] > wall_ms + 500:
+                self.samples.clear()
+            while self.samples and self.samples[0][0] < wall_ms - 8000:
+                self.samples.popleft()
             return list(self.samples)
 
     def _stop(self):
@@ -53,8 +60,8 @@ class _Reader:
         self.retry = time.monotonic() + 60
 
     def _run(self):
-        # The driver ring can be shorter than a 3 s browser poll under load.
-        # Drain it in batches. No device I/O on the request thread.
+        # The driver ring can be shorter than the three-second accounting
+        # interval under load. Drain it on a separate thread.
         try:
             driver = _open_driver()
             if driver.nvmlInit_v2():
@@ -101,7 +108,10 @@ class _Reader:
                     for sample in batch[: count.value]:
                         if last < sample.timestamp <= now + 500_000:
                             last = sample.timestamp
-                            self.samples.append((last / 1000, sample.milliwatts / 1000))
+                            # Same 100 kW sanity bound as instantaneous device
+                            # readings. Never integrate unsigned error values.
+                            if sample.milliwatts <= 100_000_000:
+                                self.samples.append((last / 1000, sample.milliwatts / 1000))
                     while self.samples and self.samples[0][0] < now / 1000 - 8000:
                         self.samples.popleft()
             elif rc != 6:  # NVML_ERROR_NOT_FOUND means no new samples

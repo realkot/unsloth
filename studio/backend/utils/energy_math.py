@@ -11,13 +11,26 @@ session at a time. Private keys are volatile, never stored or sent to clients.
 
 import math
 from bisect import bisect_right
+from collections import deque
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 
 # W * milliseconds -> kWh
 _KWH = 3_600_000_000
 _MAX_GAP = 15_000
 _DAY = 86_400_000
+
+
+class _Quote(NamedTuple):
+    start: float
+    end: float
+    first: str
+    date: str
+    seconds: float
+    cost: float
+    tokens: int
+    carried: int
 
 
 def empty_sum():
@@ -43,6 +56,12 @@ def new_book():
 
 def _day(at, tz):
     return datetime.fromtimestamp(at // 1000, tz).date().isoformat()
+
+
+def _span(book):
+    # The public archive stores integer milliseconds. Keep exact API times
+    # until both sensors have finished the current generation.
+    return book.get("_span") or (book["start"], book["end"])
 
 
 def _deleted(
@@ -76,6 +95,12 @@ def erase(
     removed.append((first, last, at))
     days = book["days"]
     dirty = book["_dirty"] = {date for date in days if first <= date <= last}
+    if "_quotes" in book:
+        # A late callback must not remove a second, unrelated quote after erasure.
+        book["_quotes"] = deque(
+            (q for q in book["_quotes"] if q.first > last or q.date < first),
+            maxlen = book["_quotes"].maxlen,
+        )
     deleted_rows = bool(dirty)
     for date in dirty:
         del days[date]
@@ -101,7 +126,9 @@ def erase(
                     pricedTokens = 0, genCost = 0, genSeconds = 0, carriedTokens = 0, partialTokens = True
                 )
                 dirty.add(date)
-    if _day(book["start"], tz) <= last and _day(book["end"], tz) >= first:
+    start, end = _span(book)
+    if _day(start, tz) <= last and _day(end, tz) >= first:
+        book.pop("_span", None)
         book.update(generation = empty_sum(), start = 0, end = 0, pending = False, running = [])
     if first <= _day(at, tz) <= last:
         if "_tail" in book:
@@ -134,6 +161,9 @@ class _Curve:
         self.valid_from = valid_from
         self.points = points
         self.i = 1
+        # A failed poll can follow a measured prefix retained for the
+        # slower device. Split there even when no request happens to end there.
+        self.stops = [points[i - 1][0] for i, (_, w) in enumerate(points) if i and w is None]
 
     def tail(self, at):
         # Keep a sample on the left of the clipping boundary for interpolation.
@@ -223,7 +253,9 @@ def _device(a, z, tail):
         start = tail.get("gpuStart", a["t"])
         join = max(start, trace[0][0])
         left = max(0, bisect_right(trace, (join, math.inf)) - 1)
-        if trace[0][0] <= points[-1][0] and all(
+        # Adjacent driver buffers need not share a knot. Use the same
+        # maximum sample spacing across their seam as within each buffer.
+        if trace[0][0] - points[-1][0] <= 500 and all(
             trace[i][0] - trace[i - 1][0] <= 500 for i in range(left + 1, len(trace))
         ):
             if barrier >= trace[left][0]:
@@ -257,7 +289,10 @@ def _tariff(plan, at, tz):
 
 
 def _rows(book, at, tz):
-    date = _day(at, tz)
+    return _dated_rows(book, _day(at, tz))
+
+
+def _dated_rows(book, date):
     book["_dirty"].add(date)
     row = book["days"].get(date)
     if not row:
@@ -272,21 +307,60 @@ def _rows(book, at, tz):
 
 
 def _credit(
-    book,
+    targets,
     request,
-    tz,
     partial = False,
 ):
-    for s in _rows(book, request["end"], tz):
+    for s in targets:
         s.setdefault("pricedTokens", 0 if s["incomplete"] else s["tokens"])
         s["tokens"] += max(0, request.get("tokens") or 0)
         if partial:
             s["partialTokens"] = True
 
 
+def _revoke_overlaps(book, events):
+    """Sweep both ordered lists just once, even for an entire late API buffer."""
+    quotes = book["_quotes"]
+    windows = sorted(
+        (q["start"], q["end"])
+        for q in events
+        if q["start"] < quotes[-1].end and q["end"] > quotes[0].start
+    )
+    if not windows:
+        return
+    keep = deque(maxlen = quotes.maxlen)
+    i = 0
+    for quote in quotes:
+        while i < len(windows) and windows[i][1] <= quote.start:
+            i += 1
+        if i == len(windows) or windows[i][0] >= quote.end:
+            keep.append(quote)
+            continue
+        row = book["days"][quote.date]
+        book["_dirty"].add(quote.date)
+        for s in (row["sum"], row["run"]):
+            s["pricedTokens"] -= quote.tokens
+            s["genSeconds"] = max(0, s["genSeconds"] - quote.seconds) if s["pricedTokens"] else 0
+            s["genCost"] = max(0, s["genCost"] - quote.cost) if s["pricedTokens"] else 0
+            s["partialTokens"] = True
+            if quote.first != quote.date:
+                s["carriedTokens"] -= quote.carried
+                s.pop("crossing", None)
+    book["_quotes"] = keep
+
+
 def _unpriced(book, request, tz):
-    _credit(book, request, tz, True)
-    if request["end"] >= book["end"]:
+    _credit(_rows(book, request["end"], tz), request, True)
+    start, end = request["start"], request["end"]
+    group_start, group_end = _span(book)
+    if start < group_end and end > group_start:
+        g = book["generation"]
+        g["tokens"] += max(0, request.get("tokens") or 0)
+        g.update(pricedTokens = 0, incomplete = True, partialTokens = True)
+        if end > group_end:
+            book.update(end = math.ceil(end), _span = (group_start, end))
+    elif end >= group_end:
+        book["_span"] = (min(start, end), end)
         g = empty_sum()
         g.update(tokens = max(0, request.get("tokens") or 0), incomplete = True, partialTokens = True)
         book.update(
@@ -336,20 +410,28 @@ def _requests(book, events, tz, until, interrupted):
             seen[name] = None
     if len(seen) > 4096:
         book["_seen"] = dict.fromkeys(list(seen)[-2048:])
-    return list(by_id.values())
+    events = list(by_id.values())
+    if events and book.get("_quotes"):
+        _revoke_overlaps(book, events)
+    return events
 
 
-def _close(book, at, tz):
+def _close(book, at, tz, date, targets):
     g = book["generation"]
-    targets = _rows(book, at, tz)
     if g["incomplete"] or not g["tokens"]:
         for s in targets:
             s["partialTokens"] = True
         return
-    date = _day(at, tz)
     first = _day(book["start"], tz)
     carried = g["tokens"] - (book["groupDayTokens"] if book.get("groupDay") == date else 0)
     g["pricedTokens"] = g["tokens"]
+    # Retain only the amounts needed to revoke quotes for one API buffer.
+    # No prompts, IDs or request payloads are added to the archive.
+    if "_quotes" not in book:
+        book["_quotes"] = deque(maxlen = 1024)
+    book["_quotes"].append(
+        _Quote(_span(book)[0], at, first, date, g["genSeconds"], g["genCost"], g["tokens"], carried)
+    )
     for s in targets:
         s["pricedTokens"] = s.get("pricedTokens", 0) + g["tokens"]
         s["genSeconds"] += g["genSeconds"]
@@ -365,9 +447,8 @@ def _close(book, at, tz):
             )
 
 
-def _charge(s, cpu, gpu, seconds, plan, rate):
+def _charge(s, cpu, gpu, seconds, plan, rate, signature):
     mode = plan["mode"]
-    signature = "%s/%s/%s" % (mode, _number(plan["extra"]), _number(plan["efficiency"]))
     s["meter"] = signature if s.get("meter", signature) == signature else "*"
     s["cpu"] += cpu or 0
     s["gpu"] += gpu or 0
@@ -393,21 +474,22 @@ def _number(x):
 def _supplement(book, field, curve, left, end, weights, tz):
     # In single-device mode the other sensor's diagnostics can lag billing.
     # Revisit only that component; never add billed kWh or seconds twice.
+    start_at, end_at = _span(book)
     index = 0
     while left < end:
         while index + 1 < len(weights) and weights[index][0] <= left:
             index += 1
         through, scale, _ = weights[index]
         right = min(end, through, (left // 60000 + 1) * 60000)
-        if left < book["start"] < right:
-            right = book["start"]
-        if left < book["end"] < right:
-            right = book["end"]
+        if left < start_at < right:
+            right = start_at
+        if left < end_at < right:
+            right = end_at
         amount = curve.energy(left, right)
         if amount is not None and not _deleted(book, left, tz):
             for s in _rows(book, left, tz):
                 s[field] += amount * scale
-            if book["start"] <= left and right <= book["end"]:
+            if start_at <= left and right <= end_at:
                 book["generation"][field] += amount * scale
         left = right
 
@@ -423,6 +505,8 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
     cuts.update(edit["at"] for edit in edits if left < edit["at"] < right)
     cuts.update(at for at, _, _ in weights if left < at < right)
     cuts.update(at for at in boundaries if left < at < right)
+    cuts.update(at for at in cpu.stops if left < at < right)
+    cuts.update(at for at in gpu.stops if left < at < right)
     cuts.update(at for _, _, at in book.get("_deleted", ()) if left < at < right)
     starts, ends, instants = {}, {}, {}
     for q in events:
@@ -439,7 +523,7 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
             ends.setdefault(end, []).append(q)
     active = set()
     carry = set()
-    minute, tariff = None, None
+    minute, tariff, targets = None, None, None
     pos = weight = 0
     l = left
     for r in sorted(cuts)[1:]:
@@ -448,6 +532,14 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
         current = edits[pos]["before"] if pos < len(edits) else plan
         if minute != (l // 60000, pos):
             minute = (l // 60000, pos)
+            # All the request edges in this minute share the same daily
+            # rows and rate. Resolve the local calendar once per minute.
+            current_date, targets = _day(l, tz), None
+            signature = "%s/%s/%s" % (
+                current["mode"],
+                _number(current["extra"]),
+                _number(current["efficiency"]),
+            )
             tariff = _tariff(current, l, tz) if current["currency"] == plan["currency"] else None
         while weight + 1 < len(weights) and weights[weight][0] <= l:
             weight += 1
@@ -462,27 +554,30 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
         opening = starts.get(l, ())
         continuing = l == left and prior.intersection(q.get("id") for q in opening)
         if opening and not active and not continuing:
-            book.update(generation = empty_sum(), start = math.floor(l), groupDayTokens = 0)
+            book.update(generation = empty_sum(), start = math.floor(l), groupDayTokens = 0, _span = (l, l))
         g = book["generation"]
         for q in opening:
             active.add(id(q))
             if q.get("partial") or (q["start"] < left and q.get("id") not in prior):
                 g["incomplete"] = True
         if active:
+            book["_span"] = (_span(book)[0], r)
             book["end"] = math.ceil(r)
             if uncertain or lost:
                 g["incomplete"] = True
             for instant in instants.pop(l, ()):
-                _credit(book, instant, tz, True)
+                _credit(_rows(book, l, tz), instant, True)
                 g["tokens"] += max(0, instant.get("tokens") or 0)
                 g["incomplete"] = True
         if not _deleted(book, l, tz):
-            for s in _rows(book, l, tz):
-                _charge(s, cpu_part, gpu_part, seconds, current, tariff)
+            if targets is None:
+                targets = _dated_rows(book, current_date)
+            for s in targets:
+                _charge(s, cpu_part, gpu_part, seconds, current, tariff, signature)
                 if uncertain or lost:
                     s["partialTokens"] = True
             if active:
-                charge = _charge(g, cpu_part, gpu_part, seconds, current, tariff)
+                charge = _charge(g, cpu_part, gpu_part, seconds, current, tariff, signature)
                 g["genSeconds"] += seconds
                 if charge is None:
                     g["incomplete"] = True
@@ -491,6 +586,7 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
         elif active:
             g["incomplete"] = True
         finishing = ends.get(r, ())
+        credited = None
         for q in finishing:
             active.remove(id(q))
             if not q["done"] or q["end"] > r:
@@ -500,13 +596,15 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
             if not tokens:
                 g["incomplete"] = True
             g["tokens"] += tokens
-            _credit(book, q, tz, g["incomplete"])
-            date = _day(r, tz)
+            if credited is None:
+                date = current_date if r // 60000 == minute[0] else _day(r, tz)
+                credited = targets if targets and date == current_date else _dated_rows(book, date)
+            _credit(credited, q, g["incomplete"])
             if book.get("groupDay") != date:
                 book.update(groupDay = date, groupDayTokens = 0)
             book["groupDayTokens"] += tokens
-        if finishing and not active and not carry:
-            _close(book, r, tz)
+        if credited and not active and not carry:
+            _close(book, r, tz, date, credited)
         l = r
     for entries in instants.values():
         for q in entries:
@@ -542,13 +640,20 @@ def record(
         return
     if book.get("session") != session or book.get("paused"):
         book.pop("_tail", None)
+        book.pop("_quotes", None)
         book.update(session = session, pending = False, paused = False, running = [], last = t)
+    elif not finalize and t < u <= book.get("_tail", {}).get("at", book["last"]):
+        # A repeated snapshot must not overwrite an unsettled sensor tail,
+        # its edits or the completions held until the delayed reading arrives.
+        return
     tail = book.pop("_tail", {})
     if tail.get("at") != t:
         tail = {}
     jump = dt <= 0 or elapsed <= 0 or abs(dt - elapsed) > 1000
     if jump and u < t:
         book.pop("_deleted", None)
+        book.pop("_span", None)
+        book.pop("_quotes", None)
         book["end"] = book["start"] = 0
         book["generation"] = empty_sum()
     left = book["last"] if tail else max(t, book["last"])
@@ -565,8 +670,13 @@ def record(
         for q in _requests(book, events, tz, u, True):
             if q["done"]:
                 _unpriced(book, q, tz)
-        _missing(book, left, u, elapsed + t - left, tz)
-        book.update(last = u, running = [], pending = False)
+        # Preserve the measured duration and date of each waiting poll.
+        for through, scale, _ in tail.get("weights", ()):
+            if left < through:
+                _missing(book, left, through, (through - left) * scale, tz)
+                left = through
+        _missing(book, t, u, elapsed, tz)
+        book.update(last = u, running = [], pending = False, paused = finalize)
         return
     edits = [*tail.get("edits", ()), *edits]
     weights = [*tail.get("weights", ()), (u, elapsed / dt, uncertain)]
@@ -606,7 +716,7 @@ def record(
     if finalize:
         if book.get("pending"):
             book["generation"]["incomplete"] = True
-        book.update(pending = False, running = [], last = u)
+        book.update(pending = False, running = [], last = u, paused = True)
         return
     start = min(end, cpu_end, gpu_end)
     if start < u:

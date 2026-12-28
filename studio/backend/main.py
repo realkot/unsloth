@@ -1272,26 +1272,23 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        _api_monitor.release_terminal_callback(_api_usage_callback_lease)
+
+        # Retire the warm epoch and stall watchdog before the first shutdown await.
+        _stop_post_warm_thread()
+        from utils.stall_watchdog import stop_stall_watchdog
+
+        stop_stall_watchdog()
+
+        _invalidate_detection = getattr(_hw_module, "invalidate_detection", None)
+        if _invalidate_detection is not None:
+            _invalidate_detection()
+        _first_response_sent.set()
+
         if app.state.energy is not None:
-            app.state.energy.stop()
+            from starlette.concurrency import run_in_threadpool
+            await run_in_threadpool(app.state.energy.stop)
             app.state.energy = None
-
-    # Remove only this callback; a live sibling keeps the writer, and the last owner drains off-loop.
-    _api_monitor.release_terminal_callback(_api_usage_callback_lease)
-
-    # Before any shutdown await: a warm finishing during one would still read the lifespan as current.
-    _stop_post_warm_thread()
-
-    # Before teardown blocks the loop, or shutdown dumps as a stall.
-    from utils.stall_watchdog import stop_stall_watchdog
-
-    stop_stall_watchdog()
-
-    # Retire the warm at shutdown entry too, or startup imports continue during shutdown awaits.
-    _invalidate_detection = getattr(_hw_module, "invalidate_detection", None)
-    if _invalidate_detection is not None:
-        _invalidate_detection()
-    _first_response_sent.set()
 
     await asyncio.to_thread(_claude_desktop, "shutdown")
 

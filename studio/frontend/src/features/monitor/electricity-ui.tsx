@@ -22,7 +22,8 @@ import {
   removeZone,
   splitSlot,
   canSplit,
-  perThousand,
+  report,
+  sensorEnergy,
 } from "./electricity";
 
 const field =
@@ -78,8 +79,13 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
         </button>
       </div>
     );
-  const now = Date.now(),
-    sum = s.totals?.[period] ?? total(s.history, period, s.session, now);
+  const now = Date.now();
+  const { sum, genCost, tokenPrice } = report(
+    s.totals?.[period] ?? total(s.history, period, s.session, now),
+    period, s.busy, s.history.pending,
+  );
+  const cpu = sensorEnergy(sum, "cpu");
+  const gpu = sensorEnergy(sum, "gpu");
   const w = s.sample && (server || now - s.sample.t < 15000) ? watts(p, s.sample) : null,
     rate = server ? s.rate ?? null : price(p, now);
   const money = (n: number | null) => amount(n, p.currency);
@@ -176,11 +182,11 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
         <div className="space-y-1">
           <Line
             label={t("electricity.energy") + " · CPU"}
-            value={sum.cpu ? energy(sum.cpu) : "—"}
+            value={cpu != null ? energy(cpu) : "—"}
           />
           <Line
             label={t("electricity.energy") + " · GPU"}
-            value={sum.gpu ? energy(sum.gpu) : "—"}
+            value={gpu != null ? energy(gpu) : "—"}
           />
           <Line label={t("electricity.rate") + " / kWh"} value={money(rate)} />
           <Line
@@ -195,23 +201,13 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
           />
           <Line
             label={t("electricity.genCost")}
-            value={money(
-              sum.genSeconds &&
-                !(period === "Generation" && s.history.pending) &&
-                !sum.incomplete
-                ? sum.genCost
-                : null,
-            )}
+            value={money(genCost)}
           />
           <Line
             label={
               t("electricity.cost") + " / 1 000 · " + t("electricity.tokens")
             }
-            value={money(
-              period === "Generation" && (s.busy || s.history.pending)
-                ? null
-                : perThousand(sum),
-            )}
+            value={money(tokenPrice)}
           />
           <Line
             label={t("electricity.meter")}

@@ -10,7 +10,7 @@ import {
 } from "@/features/auth";
 import { getApiPort, isTauri } from "@/lib/api-base";
 import { create } from "zustand";
-import { syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
+import { freshPackage, syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
 import { fetchSystemInfo } from "@/hooks/use-system";
 import { getEnergyMonitor } from "@/features/chat/api/chat-api";
 import {
@@ -88,6 +88,14 @@ let serial = 0;
 let writing = false;
 const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
+function isTotal(s: Sum | undefined) {
+  return !!s && typeof s.incomplete === "boolean" &&
+    Number.isSafeInteger(s.tokens) && s.tokens >= 0 &&
+    (s.pricedTokens === undefined || (Number.isSafeInteger(s.pricedTokens) && s.pricedTokens >= 0)) &&
+    [s.seconds, s.cost, s.kwh, s.cpu, s.gpu, s.genSeconds, s.genCost, s.missing, s.unpriced]
+      .every(n => Number.isFinite(n) && n >= 0);
+}
+
 function operation() {
   const id = ++serial;
   const epoch = getAuthSessionEpoch();
@@ -108,6 +116,12 @@ function operation() {
       }),
     }, { retryNetworkErrors: false, beforeRetry: guard });
     guard();
+    if (response.status === 401 || response.status === 403) {
+      // Access revocation must also hide the previous user's last good snapshot.
+      serverKnown = true;
+      usePower.setState({ ...usePower.getInitialState(), error: "server" }, true);
+      throw Error("server");
+    }
     return response;
   }
   async function decode(response: Response): Promise<Snapshot> {
@@ -116,8 +130,9 @@ function operation() {
     guard();
     if (!Number.isSafeInteger(s.revision) || s.revision < 0 ||
         typeof s.initialized !== "boolean" || !valid(s.plan) ||
-        !s.history || !s.totals || !s.today || !s.timezone ||
-        !["Session", "Today", "Month", "All time", "Generation"].every(k => s.totals[k]))
+        !s.history || !s.totals || !s.today || !s.timezone || typeof s.session !== "string" ||
+        (s.rate !== null && (!Number.isFinite(s.rate) || s.rate < 0)) ||
+        !["Session", "Today", "Month", "All time", "Generation"].every(k => isTotal(s.totals[k])))
       throw Error("server");
     return s;
   }
@@ -125,9 +140,13 @@ function operation() {
 }
 
 function display(s: Snapshot) {
+  // A poll updates totals, but should not re-render up to 1,440 tariff rows.
+  const current = usePower.getState();
+  const samePlan = current.source === "server" && current.session === s.session &&
+    current.revision === s.revision;
   usePower.setState({
     source: "server",
-    plan: s.plan,
+    plan: samePlan ? current.plan : s.plan,
     revision: s.revision,
     session: s.session,
     history: s.history,
@@ -157,7 +176,7 @@ async function refresh() {
     if (response.ok) serverKnown = true;
     let s = await op.decode(response);
     op.guard();
-    if (!s.initialized && s.canImport && isTauri && getApiPort() && isAccountOwner()) {
+    if (!s.initialized && s.canImport === true && isTauri && getApiPort() && isAccountOwner()) {
       importing = true;
       if (localStorage.getItem(key) !== null || localStorage.getItem("studio.electricity.v1") !== null) {
         const { plan, history } = db().read();
@@ -180,7 +199,7 @@ async function refresh() {
     display(s);
   } catch {
     if (op.current())
-      usePower.setState({ sample: null, error: importing ? "import" : "server" });
+      usePower.setState({ sample: null, rate: null, error: importing ? "import" : "server" });
   }
 }
 
@@ -339,7 +358,7 @@ export function EnergyCollector() {
       void poll();
     }
     const onStorage = (event: StorageEvent) => {
-      if (event.key === AUTH_SESSION_MARK_KEY) {
+      if (event.key === AUTH_SESSION_MARK_KEY || (event.key === null && usePower.getState().source !== "legacy")) {
         if (event.newValue) startSession();
         else clearSession();
         return;
@@ -438,7 +457,7 @@ function collect() {
             gpuSet: JSON.stringify([gpu?.backend, gpu?.backend_cuda_visible_devices,
               devices.map((device, i) => JSON.stringify([device.index_kind, device.index,
                 device.visible_ordinal ?? device.index ?? i, device.name, device.memory_total_gb])).sort()]),
-            cpu: age >= 0 && age <= 8000 ? sensor(cpu?.power_draw_w) : null,
+            cpu: freshPackage(age) ? sensor(cpu?.power_draw_w) : null,
             gpu:
               draws.length && draws.every((x) => x != null)
                 ? draws.reduce<number>((s, x) => s + (x ?? 0), 0)
