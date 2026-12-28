@@ -18,7 +18,7 @@ from install_cpu import app, ver, helper, build_identity, backend_identity
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
 # Each pair describes an upstream tree and its corresponding Desktop changes.
 SERVER_BASE = "v0.1.942-beta"
-SERVER_SOURCE = "69913bdfbb62b984504517b6b9ba62c009119799"
+SERVER_SOURCE = "a41295b34ed16be7a94fe846ae244b0ddb5b8f8b"
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
 POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"

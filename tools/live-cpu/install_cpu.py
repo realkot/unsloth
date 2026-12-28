@@ -59,12 +59,21 @@ def build_identity(binary, tag, patch):
 
 def known_power_backend(release, name, data):
     if release == "0.1.942-beta":
-        # Only the verified pre-shutdown-fix modules may be upgraded in place.
+        # Accept the previous two verified 942 builds, never arbitrary local edits.
         previous = {
             "routes/energy.py": "6ceb4467fb79f00df1488c0a3c82db262c73b72135d71357cf51ff334b8f17d6",
             "utils/energy_service.py": "d5a595fed7fb3989cb7152f87826690ddb115899136a4638239fc90d073c90d7",
         }
-        return hashlib.sha256(norm(data)).hexdigest() == previous.get(name)
+        settled = {
+            "main.py": "9c6484239a25fcd62f8adfc92df6f2d8b6068350e0f4ca0b146dee7627d652ba",
+            "routes/system_live.py": "817511c10f09516a22954e376fa9f0d379e3b7128a7349181feba3743d32dfa2",
+            "utils/gpu_power.py": "e179e86a182c7843a873807a5801d134819466969e917740c765ee6e75f9efe5",
+            "routes/energy.py": "e9525f6e2c275048a281874e77a39f246df91243d9fa695e2246df07492af18e",
+            "utils/energy_math.py": "bfbab5321ad1a6de0f68ffa687c3c7f30133995ccfd46204cd841cf7686fe0ca",
+            "utils/energy_store.py": "8a6ffedbed68f276eee7117f8f3adb14b3c073a46f129f327a1e52e51153ceed",
+            "utils/energy_service.py": "075f480565eebb54016f477e7b9bb7606f9a6cc2ab699f2b3c4a9c2f2fe430cf",
+        }
+        return hashlib.sha256(norm(data)).hexdigest() in (previous.get(name), settled.get(name))
     # Only the two files replaced by the CPU history update on this release.
     previous = {
         "main.py": "8a561d10ebb71d1d07917aea2cf4f4d7426655218f6a2f06456c6b278202e3df",
