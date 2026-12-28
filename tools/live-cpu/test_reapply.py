@@ -47,6 +47,22 @@ class Reapply(unittest.TestCase):
             self.assertFalse(install_cpu.known_power_backend("0.1.941-beta", name, data))
         self.assertFalse(install_cpu.known_power_backend("0.1.940-beta", "main.py", b"unrelated"))
 
+    def test_942_replacement_matches_only_the_reviewed_module(self):
+        import subprocess
+
+        release = "a41295b34ed16be7a94fe846ae244b0ddb5b8f8b"
+        repo = Path(__file__).resolve().parents[2]
+        for module in ("energy_math", "energy_store", "energy_service"):
+            name = f"utils/{module}.py"
+            original = subprocess.check_output(
+                ["git", "show", f"{release}:studio/backend/{name}"], cwd=repo,
+            )
+            accepted = install_cpu.known_power_backend
+            self.assertTrue(accepted("0.1.942-beta", name, original), name)
+            self.assertFalse(accepted("0.1.942-beta", name, original + b"# edit"))
+            self.assertFalse(accepted("0.1.942-beta", "routes/energy.py", original))
+            self.assertFalse(accepted("0.1.941-beta", name, original))
+
     def test_reject_edits_to_server_modules(self):
         for name in install_cpu.NEW_BACKEND:
             self.assertFalse(install_cpu.known_power_backend("0.1.942-beta", name, b"edited"))

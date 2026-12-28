@@ -59,7 +59,7 @@ def build_identity(binary, tag, patch):
 
 def known_power_backend(release, name, data):
     if release == "0.1.942-beta":
-        # Accept the previous two verified 942 builds, never arbitrary local edits.
+        # Accept only reviewed 942 modules at their original paths.
         previous = {
             "routes/energy.py": "6ceb4467fb79f00df1488c0a3c82db262c73b72135d71357cf51ff334b8f17d6",
             "utils/energy_service.py": "d5a595fed7fb3989cb7152f87826690ddb115899136a4638239fc90d073c90d7",
@@ -73,7 +73,14 @@ def known_power_backend(release, name, data):
             "utils/energy_store.py": "8a6ffedbed68f276eee7117f8f3adb14b3c073a46f129f327a1e52e51153ceed",
             "utils/energy_service.py": "075f480565eebb54016f477e7b9bb7606f9a6cc2ab699f2b3c4a9c2f2fe430cf",
         }
-        return hashlib.sha256(norm(data)).hexdigest() in (previous.get(name), settled.get(name))
+        desktop_27686 = {
+            "utils/energy_math.py": "f7c31ffdf05198df05097bcb08a21635dfe3e1750ff41c80b89170382b59fbc5",
+            "utils/energy_store.py": "1269197b1c5252091a139e34834da1a98b9812b6e6d9a6e3767a721e60f0c8d3",
+            "utils/energy_service.py": "b1db071f36119e50a46080b7394797bcd28dcf2da34706af715a5a724deae9ea",
+        }
+        return hashlib.sha256(norm(data)).hexdigest() in (
+            previous.get(name), settled.get(name), desktop_27686.get(name),
+        )
     # Only the two files replaced by the CPU history update on this release.
     previous = {
         "main.py": "8a561d10ebb71d1d07917aea2cf4f4d7426655218f6a2f06456c6b278202e3df",
