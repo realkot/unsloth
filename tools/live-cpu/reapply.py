@@ -11,7 +11,7 @@ from importlib.metadata import version
 
 here = Path(__file__).resolve().parent
 repo = here.parents[1]
-build = repo.parent / "build"
+build = Path(os.environ.get("CPU_BUILD") or repo.parent / "build").resolve()
 os.environ.setdefault("CPU_BUILD", str(build))
 from install_cpu import (
     BACKEND, LEGACY_BACKEND, app, ver, helper, build_identity, backend_identity, server_release,
@@ -20,7 +20,7 @@ from install_cpu import (
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
 # Each pair describes an upstream tree and its corresponding Desktop changes.
 SERVER_BASE = "v0.1.942-beta"
-SERVER_SOURCE = "05c7343ab30673f1bee2da83f2a2648fda4f7b04"
+SERVER_SOURCE = "6c8d2ff31dd97941d0c0ab59f51250f13a37eaa4"
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
 POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"

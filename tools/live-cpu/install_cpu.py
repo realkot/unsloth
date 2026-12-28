@@ -97,7 +97,17 @@ def known_power_backend(release, name, data):
             "utils/energy_store.py": "910eb5ee4eaf4abedf7d02d78b3ce3e65d08403d0329f702a7581502ecc741c3",
             "utils/energy_service.py": "18e7c43bb96279ae8aa26f47cd83e344eebb570f068a44068b286926402898bf",
         }
+        # Exact modules in the last Desktop build before diagnostics (05c7343ab).
+        before_diagnostics = {
+            "core/inference/api_monitor.py": "1d56ac126f1c51544aac0cebae42cdb1bb67d7835044dc5d1a029e0e255d07ac",
+            "routes/energy.py": "6d169f4f3ffd837167507ba2e92e35ef480e09b40bb8e56d069f1f77fb779a00",
+            "utils/energy_usage.py": "22769595f4344af7d5f08f6ecee9c4e46a6989dbfb0f0efe2b4a842e634c6079",
+            "utils/energy_math.py": "14a4f11a562e9be5d3031b338e6c24ea8e0ebf24429d32a68f1db6b6d6677205",
+            "utils/energy_store.py": "d7b946052523ef20376dc30fe71fa05dbd47fc96e60d2591a7a3766e0517b5ff",
+            "utils/energy_service.py": "3bec4ff3c09faff8888a1b7dad529718d49e6b8715b181f9e4bb1dab812c567b",
+        }
         return hashlib.sha256(norm(data)).hexdigest() in (
+            before_diagnostics.get(name),
             previous.get(name), settled.get(name), desktop_27686.get(name), before_archives.get(name),
         )
     # Only the two files replaced by the CPU history update on this release.

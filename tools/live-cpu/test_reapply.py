@@ -201,6 +201,22 @@ class Reapply(unittest.TestCase):
             self.assertFalse(install_cpu.known_power_backend("0.1.941-beta", name, data))
         self.assertFalse(install_cpu.known_power_backend("0.1.940-beta", "main.py", b"unrelated"))
 
+    def test_942_health_upgrade_checks_version_module_and_contents(self):
+        for name in (
+            "core/inference/api_monitor.py", "routes/energy.py", "utils/energy_usage.py",
+            "utils/energy_math.py", "utils/energy_store.py", "utils/energy_service.py",
+        ):
+            with self.subTest(name=name):
+                data = subprocess.check_output(
+                    ["git", "show", f"05c7343ab30673f1bee2da83f2a2648fda4f7b04:studio/backend/{name}"],
+                    cwd=Path(__file__).resolve().parents[2],
+                )
+                accepted = install_cpu.known_power_backend
+                self.assertTrue(accepted("0.1.942-beta", name, data))
+                self.assertFalse(accepted("0.1.942-beta", name, data+b"# changed"))
+                self.assertFalse(accepted("0.1.942-beta", "other.py", data))
+                self.assertFalse(accepted("0.1.943-beta", name, data))
+
     def test_942_replacement_matches_only_the_reviewed_module(self):
         import subprocess
 
