@@ -9,6 +9,8 @@ export interface ChartSeries {
   color: string;
   values: readonly (number | null)[];
   fill?: boolean;
+  sensor?: string;
+  breaks?: readonly boolean[];
 }
 
 const VIEW_W = 1000;
@@ -31,7 +33,7 @@ function seriesPaths(
   end: number,
   windowMs: number,
   max: number,
-  gaps: readonly (boolean | undefined)[] | undefined,
+  breaks?: readonly boolean[],
 ): { line: string; area: string } {
   let line = "";
   let area = "";
@@ -60,7 +62,7 @@ function seriesPaths(
       flush();
       return;
     }
-    if (gaps?.[index]) {
+    if (breaks?.[index]) {
       flush();
     }
     run.push([xAt(t, end, windowMs), yAt(value, max)]);
@@ -71,7 +73,7 @@ function seriesPaths(
 
 export function TimeSeriesChart({
   times,
-  gaps,
+  breaks,
   series,
   windowMs: maxWindowMs,
   max,
@@ -82,7 +84,7 @@ export function TimeSeriesChart({
   ariaLabel,
 }: {
   times: readonly number[];
-  gaps?: readonly (boolean | undefined)[];
+  breaks?: readonly boolean[];
   series: readonly ChartSeries[];
   windowMs: number;
   max: number;
@@ -174,7 +176,7 @@ export function TimeSeriesChart({
             end,
             windowMs,
             max,
-            gaps,
+            entry.breaks ?? breaks,
           );
           return (
             <g key={entry.label}>

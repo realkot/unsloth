@@ -1,0 +1,1042 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+"""One writer per Studio data directory. Reads never advance the meter."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from copy import deepcopy
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+from storage.sqlite_gate import is_busy_error
+from utils import energy_usage
+from utils.account_context import OWNER_ACCOUNT_ID, AccountContext, run_as
+from utils.energy_math import (
+    _CPU_MAX_STEP,
+    _day,
+    _tariff,
+    _trace,
+    empty_sum,
+    erase,
+    new_book,
+    record,
+)
+from utils.energy_store import (
+    Conflict,
+    LIVE,
+    get_timezone,
+    validate_import,
+    validate_plan,
+    validate_timezone,
+)
+
+_log = logging.getLogger(__name__)
+_DEFAULT = dict(
+    currency = "RUB",
+    mode = "gpu",
+    enabled = False,
+    extra = 0,
+    efficiency = 100,
+    rates = [""],
+    slots = [dict(start = "00:00", zone = 0)],
+)
+
+
+class MeterCurrency(ValueError):
+    pass
+
+
+def _now():
+    return time.time_ns() // 1_000_000
+
+
+def _watts(w):
+    return w if type(w) in (float, int) and math.isfinite(w) and 0 <= w <= 100000 else None
+
+
+def _finish_sample(point, read_cpu, read_trace):
+    """Bound the final integral at shutdown, even if a sensor publishes later."""
+    end = point["t"]
+    stamp, watts = point.get("cpuStamp"), point.get("cpu")
+    want_cpu = watts is not None and stamp is not None and 0 < end - stamp <= 2400
+    trace = point.get("gpuTrace")
+    want_gpu = bool(trace and 0 < end - trace[-1][0] <= 500)
+    start = time.monotonic()
+    # LHM publishes every two seconds, NVML is drained every 250 ms. Never
+    # extrapolate unavailable power or delay shutdown indefinitely on a failed sensor.
+    while want_cpu or want_gpu:
+        elapsed = time.monotonic() - start
+        if elapsed >= 2.4 or (not want_cpu and elapsed >= 0.5):
+            break
+        time.sleep(0.05)
+        if want_gpu and elapsed < 0.5:
+            try:
+                newer = read_trace()
+                if newer and newer[-1][0] >= end:
+                    through = next(i for i, row in enumerate(newer) if row[0] >= end)
+                    if newer[through][0] - end <= 500:
+                        point["gpuTrace"] = newer[: through + 1]
+                    want_gpu = False
+            except Exception:
+                want_gpu = False
+        if want_cpu:
+            try:
+                cpu = read_cpu(history = True)
+                ts, power = cpu.get("sampled_at_ms"), _watts(cpu.get("power_draw_w"))
+            except Exception:
+                want_cpu = False
+                continue
+            if ts is None or power is None or ts < stamp or ts - stamp > 3000:
+                want_cpu = False
+                continue
+            if ts < end:
+                if ts > stamp:
+                    stamp, watts = ts, power
+                    point.update(cpuStamp = stamp, cpu = watts, cpuTrace = cpu.get("power_history", []))
+                continue
+            # Interpolate between actual publications either side of the
+            # cutoff. Include the old endpoint if it was itself a new knot.
+            prefix = [(t, w) for t, w in point["cpuTrace"] if t < stamp]
+            point.update(
+                cpuStamp = end,
+                cpu = watts + (power - watts) * (end - stamp) / (ts - stamp),
+                cpuTrace = [*prefix, (stamp, watts)],
+            )
+            want_cpu = False
+
+
+def hardware_sample(
+    read_gpus,
+    read_cpu = None,
+    read_trace = None,
+    *,
+    settle = False,
+):
+    """Use the same physical sensors as /system without polling the HTTP API."""
+    if read_cpu is None:
+        # A GPU-only installation may have no package telemetry provider.
+        try:
+            from routes.system_live import cpu_telemetry as read_cpu
+        except ImportError:
+            pass
+    if read_trace is None:
+        from utils.gpu_power import history as read_trace
+    gpu, cpu, trace = {}, {}, []
+    gpu_stamp = None
+    try:
+        main, fallback = read_gpus()
+        gpu = main if main.get("available") else fallback or {}
+        gpu_stamp = gpu.get("power_sampled_at_ms", main.get("power_sampled_at_ms"))
+        trace = read_trace(gpu)
+    except Exception:
+        _log.debug("Electricity GPU sample unavailable", exc_info = True)
+    try:
+        if read_cpu is not None:
+            cpu = read_cpu(history = True)
+    except Exception:
+        _log.debug("Electricity CPU sample unavailable", exc_info = True)
+    devices = gpu.get("devices") or [] if gpu.get("available") else []
+    draws = [_watts(device.get("power_draw_w")) for device in devices]
+    keys = sorted(
+        json.dumps(
+            [
+                dev.get(k)
+                for k in ("index_kind", "index", "visible_ordinal", "name", "memory_total_gb")
+            ]
+        )
+        for dev in devices
+    )
+    stamp = cpu.get("sampled_at_ms")
+    point = dict(
+        t = _now(),
+        mono = time.monotonic_ns() // 1_000_000,
+        cpu = _watts(cpu.get("power_draw_w")),
+        cpuStamp = stamp,
+        cpuTrace = cpu.get("power_history", []),
+        gpu = sum(draws) if draws and None not in draws else None,
+        gpuStamp = gpu_stamp,
+        gpuTrace = trace,
+        gpuSet = json.dumps([gpu.get("backend"), gpu.get("backend_cuda_visible_devices"), keys]),
+    )
+
+    if settle:
+        _finish_sample(point, read_cpu, lambda: read_trace(gpu))
+    return point
+
+
+def _buffered(point, mode):
+    for sensor, gap, lag, limit in (("cpu", _CPU_MAX_STEP, 2400, 32), ("gpu", 500, 500, 512)):
+        if point.get(sensor) is None:
+            if mode != "both" and mode != sensor:
+                continue
+            return False
+        trace = _trace(point.get(sensor + "Trace"), limit)
+        if len(trace) < 2:
+            return False
+        end = point["t"]
+        if end - trace[0][0] < 6500 or not 0 <= end - trace[-1][0] <= lag:
+            return False
+        if sensor == "cpu" and point.get("cpuStamp") != trace[-1][0]:
+            return False
+        if any(b[0] - a[0] > gap for a, b in zip(trace, trace[1:])):
+            return False
+    return True
+
+
+def _add(target, part):
+    if part.get("seconds") or part.get("missing"):
+        source = part.get("meter", "?")
+        target["meter"] = source if target.get("meter", source) == source else "*"
+    for field in ("partialTokens", "incomplete", "estimated"):
+        if part.get(field):
+            target[field] = True
+    for field in (
+        "cpu",
+        "gpu",
+        "cost",
+        "kwh",
+        "seconds",
+        "tokens",
+        "genCost",
+        "genSeconds",
+        "unpriced",
+        "missing",
+        "carriedTokens",
+    ):
+        target[field] = target.get(field, 0) + part.get(field, 0)
+    target["pricedTokens"] += part.get("pricedTokens", 0 if part["incomplete"] else part["tokens"])
+
+
+def _waiting_for_group(book, events, future):
+    """Is there a newer group entirely beyond the settled sensor boundary?"""
+    held = book.get("_tail", {}).get("requests", ())
+    through = book["last"]
+    # Completions are retained in the tail. The monitor repeats live requests.
+    # Keep showing a partially measured group if the waiting requests overlap it.
+    if not book.get("pending"):
+        return bool(held or future) or any(not q["done"] for q in events)
+    if not held and not future:
+        return False
+    windows = [(q["start"], q["end"]) for q in held]
+    finishes = {row["id"]: row["finished_at"] * 1000 for row in future}
+    windows.extend((row["started_at"] * 1000, finishes[row["id"]]) for row in future)
+    windows.extend(
+        (q["start"], math.inf) for q in events if not q["done"] and q["id"] not in finishes
+    )
+    for start, end in sorted(windows):
+        if start >= through:
+            return True
+        through = max(through, end)
+    return False
+
+
+@dataclass
+class _Meter:
+    disk: dict
+    point: dict | None = None
+    cursor: str | None = None
+    future: list = field(default_factory = list)
+    dirty: set = field(default_factory = set)
+    error: bool = False
+    busy: bool = False
+    waiting: bool = False
+    cache: dict = field(default_factory = dict)
+    archives: list | None = None
+    host: energy_usage.HostUsage | None = None
+    retiring: bool = False
+    quiet: int = 0
+    last_commit: float = 0.0
+
+    def committed(self, saved_at, monotonic):
+        # Expose an attempt only after the outer SQLite transaction succeeded.
+        self.disk["history"]["_savedAt"] = saved_at
+        self.last_commit = monotonic
+        self.dirty.clear()
+        self.error = False
+
+    def totals(self, today, session):
+        # Exclude today from the cache. Most ticks only touch this one day.
+        book = self.disk["history"]
+        if self.cache.get("day") != today:
+            totals = {k: empty_sum() for k in ("Session", "Month", "All time")}
+            local = date.fromisoformat(today)
+            yesterday = (local - timedelta(days = 1)).isoformat()
+            previous_month = (local.replace(day = 1) - timedelta(days = 1)).isoformat()[:7]
+            month_before = None
+            for key, row in book["days"].items():
+                if key == today:
+                    continue
+                _add(totals["All time"], row["sum"])
+                if key[:7] == today[:7]:
+                    _add(totals["Month"], row["sum"])
+                elif key[:7] == previous_month:
+                    if month_before is None:
+                        month_before = empty_sum()
+                    _add(month_before, row["sum"])
+                if row["session"] == session:
+                    _add(totals["Session"], row["run"])
+            self.cache = dict(
+                day = today,
+                totals = totals,
+                yesterday = yesterday,
+                previousMonth = previous_month,
+                monthBefore = month_before,
+            )
+        out = {k: dict(s) for k, s in self.cache["totals"].items()}
+        current = book["days"].get(today)
+        if current:
+            _add(out["All time"], current["sum"])
+            _add(out["Month"], current["sum"])
+            if current["session"] == session:
+                _add(out["Session"], current["run"])
+        out["Today"] = current["sum"] if current else empty_sum()
+        out["Generation"] = book["generation"]
+        return out
+
+
+class EnergyService:
+    def __init__(
+        self,
+        store,
+        monitor,
+        sampler,
+        *,
+        now = _now,
+        interval = 3.0,
+        loop = None,
+        final_sampler = None,
+        directory = None,
+    ):
+        self.store, self.monitor, self.sampler = store, monitor, sampler
+        self.now, self.interval = now, interval
+        self.monotonic = time.monotonic
+        self.final_sampler = final_sampler or sampler
+        self.session = uuid.uuid4().hex
+        self.lock = threading.RLock()
+        self.meters = {}
+        self.closed = threading.Event()
+        self.wakeup = threading.Event()
+        self.thread = threading.Thread(target = self._run, name = "studio-energy", daemon = True)
+        self.lease = None
+        self.loop = loop
+        self.active = set(store.active())
+        self.settling = set()
+        self.directory = directory
+        self.people = directory() if directory else {}
+        if self.directory:
+            self.active.intersection_update({(OWNER_ACCOUNT_ID, LIVE)})
+
+    def _owner_only(self, scope):
+        return self.directory is not None and scope[0] != OWNER_ACCOUNT_ID
+
+    def _identity(self, scope):
+        # The reserved alias cannot be a username. Never create a new ledger
+        # on rename, or grant access to the next owner of a reused name.
+        return (scope[0], LIVE) if self.directory else scope
+
+    def start(self):
+        # A sibling Desktop/web backend must not charge the same SQLite archive.
+        handle = self.store.path.with_suffix(".lock").open("a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.lock:
+                # Another writer may have changed settings between construction
+                # and the handover. Never start from a pre-lease snapshot.
+                self.active = set(self.store.active())
+                self.meters.clear()
+                if self.directory:
+                    self.people = self.directory()
+                    self.active = self.store.open_ledgers(self.people)
+                    self.active.intersection_update({(OWNER_ACCOUNT_ID, LIVE)})
+                self.lease = handle
+                self.thread.start()
+        except BaseException:
+            handle.close()
+            raise
+
+    def stop(self):
+        self.closed.set()
+        self.wakeup.set()
+        if self.thread.is_alive():
+            # The lifespan calls stop off the event loop. Wait for the final
+            # bounded sensor read, database retries and release of the lease.
+            self.thread.join()
+
+    def _can_idle(self):
+        # The background readers keep recording at full speed. Only halve
+        # settlement and SQLite writes where the next poll can reconstruct
+        # the entire interval, with margin for a delayed scheduler.
+        with self.lock:
+            if len(self.active) != 1 or self.settling:
+                return False
+            meter = self.meters.get(next(iter(self.active)))
+            if not meter or meter.error or meter.quiet < 2 or not meter.point:
+                return False
+            if not 0 <= self.now() - meter.point["t"] <= 1000:
+                return False
+            return _buffered(meter.point, meter.disk["plan"]["mode"])
+
+    def _run(self):
+        arm = getattr(self.monitor, "arm_energy_idle", None) if self.interval == 3 else None
+        watching = False
+        try:
+            with self.lock:
+                for scope in self.active:
+                    try:
+                        meter = self._get(scope)
+                        if meter.point is None:
+                            self._subscribe(scope, meter)
+                    except Exception as exc:
+                        _log.warning("Pending electricity subscription (%s)", type(exc).__name__)
+            while not self.closed.is_set():
+                # Arm before taking the snapshot. A request racing the read
+                # or commit will cancel the extension, even if it already ended.
+                idle = False
+                if arm and self.active:
+                    idle = arm(self.wakeup)
+                    watching = True
+                elif watching:
+                    self.monitor.release_energy_idle(self.wakeup)
+                    watching = False
+                start = time.monotonic()
+                self.tick()
+                extend = idle and self._can_idle()
+                self.closed.wait(
+                    max(
+                        0.25 if self.interval >= 1 else 0.005,
+                        self.interval - (time.monotonic() - start),
+                    )
+                )
+                # Bursts never take extra samples inside the normal interval.
+                if extend and not self.closed.is_set():
+                    self.wakeup.wait(max(0, self.interval * 2 - (time.monotonic() - start)))
+            self.tick(finalize = True)
+        finally:
+            self.closed.set()
+            if watching:
+                self.monitor.release_energy_idle(self.wakeup)
+            self.lease.close()
+
+    def _get(self, scope):
+        if scope not in self.meters:
+            disk = self.store.load(scope, recover = True)
+            if disk is None:
+                disk = dict(
+                    plan = deepcopy(_DEFAULT), timezone = "local", revision = 0, history = new_book()
+                )
+            if self._owner_only(scope):
+                # Older releases allowed a second meter per managed account. Preserve
+                # its ledger and rates, but never start or advance it, even on an edit.
+                disk["plan"]["enabled"] = False
+            # Recovery only mutates our snapshot. Commit the affected dates with
+            # the next checkpoint, even if the new session has no settled sample.
+            self.meters[scope] = _Meter(
+                disk, dirty = disk["history"].pop("_dirty", set()), last_commit = self.monotonic()
+            )
+        return self.meters[scope]
+
+    def _subscribe(self, scope, meter):
+        # Subscribe before reading the hardware. A short completion can arrive
+        # between taking the first sensor timestamp and reading the cursor.
+        if not hasattr(self.monitor, "account_energy_snapshot"):
+            return
+        name = self.people.get(scope[0], scope[1:])[0]
+        start = run_as(AccountContext(scope[0], name), self.monitor.account_energy_snapshot, name)
+        meter.cursor = start["cursor"]
+        if (
+            scope[0] == OWNER_ACCOUNT_ID
+            and self.directory
+            and hasattr(self.monitor, "host_energy_snapshot")
+        ):
+            meter.host = energy_usage.HostUsage()
+            meter.host.cursor = self.monitor.host_energy_snapshot()["cursor"]
+
+    def _advance(
+        self,
+        scope,
+        meter,
+        sample,
+        finalize = False,
+        edits = (),
+        continuing = False,
+    ):
+        previous = meter.point
+        if previous and sample["mono"] <= previous["mono"] and not finalize:
+            # A settings save can coincide with the last poll. Keep its old
+            # price for any unsettled prefix, without taking a second reading.
+            if edits:
+                book = meter.disk["history"]
+                tail = book.get("_tail")
+                if tail and tail["at"] > book["last"]:
+                    changes = tail["edits"]
+                    if not changes or changes[-1]["at"] < previous["t"]:
+                        changes.append(dict(at = previous["t"], before = edits[0]["before"]))
+            return
+        name = self.people.get(scope[0], scope[1:])[0]
+        reader = getattr(self.monitor, "account_energy_snapshot", self.monitor.energy_snapshot)
+        snapshot = run_as(AccountContext(scope[0], name), reader, name, meter.cursor)
+        host_snapshot = None
+        if (
+            scope[0] == OWNER_ACCOUNT_ID
+            and self.directory
+            and hasattr(self.monitor, "host_energy_snapshot")
+        ):
+            if meter.host is None:
+                meter.host = energy_usage.HostUsage()
+            host_snapshot = self.monitor.host_energy_snapshot(meter.host.cursor)
+        if self.loop and not self.loop.is_closed() and snapshot["logging_enabled"]:
+            self.loop.call_soon_threadsafe(self.monitor.schedule_energy_expiry, self.loop)
+        uncertain = snapshot["partial"] or not snapshot["logging_enabled"] or meter.cursor is None
+        events, future = [], []
+        busy = False
+        for row in [*meter.future, *snapshot["entries"]]:
+            end = row["finished_at"]
+            start = row["started_at"] * 1000
+            done = end is not None
+            if (
+                done
+                and end * 1000 > sample["t"]
+                and end * 1000 <= max(sample["t"] + 1000, self.now())
+            ):
+                # The terminal callback arrived between reading the sensor and taking the cursor.
+                future.append(row)
+                done = False
+            if start > sample["t"] and not done:
+                continue
+            busy |= not done
+            events.append(
+                dict(
+                    id = row["id"],
+                    start = start,
+                    end = end * 1000 if done else sample["t"],
+                    done = done,
+                    tokens = (row["completion_tokens"] or 0) if done else 0,
+                    partial = done
+                    and (row["status"] != "completed" or row["completion_tokens"] is None),
+                )
+            )
+        disk = meter.disk
+        book = disk["history"]
+        tz = get_timezone(disk["timezone"])
+        if previous:
+            record(
+                book,
+                disk["plan"],
+                previous,
+                sample,
+                self.session,
+                events,
+                uncertain = uncertain,
+                tz = tz,
+                finalize = finalize,
+                edits = edits,
+            )
+        if host_snapshot is not None:
+            meter.host.observe(host_snapshot, book, sample, previous, tz)
+        if previous:
+            meter.dirty.update(book["_dirty"])
+            if any(k != meter.cache.get("day") for k in book["_dirty"]):
+                meter.cache.clear()
+        meter.waiting = not finalize and _waiting_for_group(meter.disk["history"], events, future)
+        quiet = (
+            previous is not None
+            and not uncertain
+            and not events
+            and not future
+            and not meter.waiting
+            and not finalize
+            and not (host_snapshot and (host_snapshot["entries"] or host_snapshot["partial"]))
+            and not (meter.host and (meter.host.running or meter.host.future))
+        )
+        meter.quiet = min(2, meter.quiet + 1) if quiet else 0
+        meter.point, meter.cursor, meter.busy, meter.future = (
+            sample,
+            snapshot["cursor"],
+            busy,
+            future if not finalize or continuing else [],
+        )
+
+    def _save(
+        self,
+        scope,
+        meter,
+        expected,
+        replace = False,
+        dates = None,
+        connection = None,
+        archive = None,
+    ):
+        disk = meter.disk
+        if not replace:
+            book = disk["history"]
+            days = {k: book["days"][k] for k in meter.dirty if k in book["days"]}
+            disk = {**disk, "history": {**book, "days": days}}
+        if meter.future:
+            disk = {**disk, "history": {**disk["history"], "_future": meter.future}}
+        saved_at = int(self.now())
+        self.store.save(
+            scope,
+            disk,
+            expected,
+            replace_days = replace,
+            delete_range = dates,
+            connection = connection,
+            archive = archive,
+            saved_at = saved_at,
+        )
+        if connection is None:
+            meter.committed(saved_at, self.monotonic())
+        return saved_at
+
+    def _sample(self, finalize = False):
+        try:
+            return self.final_sampler() if finalize else self.sampler()
+        except Exception:
+            _log.warning("Electricity sensors unavailable")
+            return dict(t = self.now(), mono = time.monotonic_ns() // 1000000, gpu = None, cpu = None)
+
+    def _flush(self, batch):
+        # Keep each user's checkpoint atomic and isolate validation failures.
+        # Clear dirty flags only after COMMIT, including on transient disk errors.
+        successful = []
+        with self.store.batch() as conn:
+            for scope, meter in batch:
+                conn.execute("SAVEPOINT meter")
+                try:
+                    expected = meter.disk["revision"] - int(meter.retiring)
+                    saved_at = self._save(scope, meter, expected, connection = conn)
+                except (ValueError, TypeError, Conflict, sqlite3.IntegrityError) as exc:
+                    conn.execute("ROLLBACK TO meter")
+                    meter.error = True
+                    _log.warning("Invalid electricity checkpoint (%s)", type(exc).__name__)
+                else:
+                    successful.append((scope, meter, saved_at))
+                finally:
+                    conn.execute("RELEASE meter")
+        for scope, meter, saved_at in successful:
+            meter.committed(saved_at, self.monotonic())
+            if meter.retiring:
+                self.active.discard(scope)
+                meter.retiring = False
+
+    def _refresh_accounts(self):
+        if self.directory:
+            people = self.directory()
+            with self.lock:
+                self.people = people
+
+    def _retire(self, scope, meter, point):
+        if meter.retiring:
+            return
+        self._advance(scope, meter, point, True)
+        meter.disk["plan"]["enabled"] = False
+        meter.disk["revision"] += 1
+        meter.point, meter.cursor, meter.future = None, None, []
+        meter.busy = meter.waiting = False
+        meter.retiring = True
+
+    def retire_account(self, account_id):
+        """Close a suspended account even if it is reactivated before the next tick."""
+        scope = (account_id, LIVE)
+        try:
+            self._refresh_accounts()
+            with self.lock:
+                if self.closed.is_set() or scope not in self.active or scope in self.settling:
+                    return
+                meter = self._get(scope)
+                self._retire(scope, meter, self._sample())
+                self._flush([(scope, meter)])
+        except Exception as exc:
+            # Account cancellation must still succeed. Retry the checkpoint on tick.
+            with self.lock:
+                if scope in self.meters:
+                    self.meters[scope].error = True
+            _log.warning("Pending electricity retirement (%s)", type(exc).__name__)
+
+    def tick(self, finalize = False):
+        with self.lock:
+            targets = list(self.active)
+        if not targets:
+            return
+        try:
+            self._refresh_accounts()
+        except Exception as exc:
+            # An unavailable auth database must never look like mass deletion.
+            _log.warning("Unable to refresh electricity accounts (%s)", type(exc).__name__)
+        point = self._sample(finalize)
+        blocked = False
+        for offset in range(0, len(targets), 32):
+            with self.lock:
+                batch = []
+                for scope in targets[offset : offset + 32]:
+                    if scope not in self.active or (not finalize and scope in self.settling):
+                        continue
+                    try:
+                        meter = self._get(scope)
+                        retired = self.directory and not self.people.get(scope[0], ("", False))[1]
+                        if meter.retiring or retired:
+                            # Keep the entire ledger but never charge again after retirement.
+                            self._retire(scope, meter, point)
+                            batch.append((scope, meter))
+                            continue
+                        self._advance(scope, meter, point, finalize)
+                        book = meter.disk["history"]
+                        unsettled = book.get("_tail", {}).get("at", 0) > book["last"]
+                        if meter.dirty or meter.error or finalize or unsettled or meter.future:
+                            batch.append((scope, meter))
+                    except Exception as exc:
+                        meter = self.meters.get(scope)
+                        if meter:
+                            meter.error = True
+                        _log.warning("Unable to advance electricity (%s)", type(exc).__name__)
+                if not batch:
+                    continue
+                if not blocked:
+                    try:
+                        try:
+                            self._flush(batch)
+                        except (OSError, sqlite3.OperationalError):
+                            if not finalize:
+                                raise
+                            self._flush(batch)
+                        continue
+                    except Exception as exc:
+                        blocked = isinstance(exc, sqlite3.OperationalError) and is_busy_error(exc)
+                        _log.warning("Unable to commit electricity batch (%s)", type(exc).__name__)
+                for _, meter in batch:
+                    meter.error = True
+
+    def _editable(
+        self,
+        scope,
+        expected,
+        settling = False,
+    ):
+        if self.closed.is_set():
+            raise RuntimeError("Electricity service stopped")
+        if type(expected) is not int or expected < 0:
+            raise ValueError("Invalid revision")
+        prev = self._get(scope)
+        if (
+            prev.retiring
+            or expected != prev.disk["revision"]
+            or (scope in self.settling and not settling)
+        ):
+            raise Conflict("Electricity settings changed")
+        return prev
+
+    def _edit(
+        self,
+        scope,
+        expected,
+        *,
+        imported = None,
+        plan = None,
+        timezone = None,
+        dates = None,
+        boundary = None,
+        archive = False,
+    ):
+        with self.lock:
+            prev = self._editable(scope, expected, settling = boundary is not None)
+            disk = prev.disk
+            old = disk["plan"]
+            # Copy only for explicit edits, never on a three-second tick. Leave the live
+            # checkpoint and cursor intact if committing the proposed change fails.
+            meter = _Meter(imported) if imported else deepcopy(prev)
+            disk = meter.disk
+            if old["enabled"]:
+                point = boundary if boundary is not None else self._sample()
+                if plan is not None and boundary is None:
+                    # Keep open request groups and delayed sensor curves intact through rate edits.
+                    disk["plan"] = plan
+                    self._advance(scope, meter, point, edits = [dict(at = point["t"], before = old)])
+                else:
+                    self._advance(
+                        scope,
+                        meter,
+                        point,
+                        finalize = boundary is not None,
+                        continuing = bool(plan and plan["enabled"]),
+                    )
+            if dates:
+                at = meter.point["t"] if meter.point else self.now()
+                tz = get_timezone(disk["timezone"])
+                erase(disk["history"], *dates, at = at, tz = tz)
+                if dates[0] <= _day(at, tz) <= dates[1]:
+                    meter.waiting = bool(meter.future)
+                meter.dirty.update(disk["history"]["_dirty"])
+                meter.cache.clear()
+            previous = None
+            if imported and self.directory and disk["history"]["days"]:
+                previous = disk.copy()
+                disk["history"] = new_book()
+            if plan is not None:
+                different = old["currency"] != plan["currency"]
+                if different or timezone != disk["timezone"]:
+                    priced = any(row["sum"]["cost"] > 0 for row in disk["history"]["days"].values())
+                    if different and priced and not archive:
+                        raise MeterCurrency()
+                    # Day buckets and user durations are already aggregated in the
+                    # previous zone, even when electricity was free or unpriced.
+                    if priced or (
+                        (archive or timezone != disk["timezone"]) and disk["history"]["days"]
+                    ):
+                        previous = disk.copy()
+                        disk["history"] = new_book()
+                        disk["history"]["last"] = meter.point["t"] if meter.point else self.now()
+                        if meter.host:
+                            meter.host.reset(disk["history"]["last"])
+                        meter.dirty.clear()
+                        meter.archives = None
+                    elif disk["history"].get("end"):
+                        # Do not let an old, unpriced group be relabelled after
+                        # a zone change or survive an erase under the new dates.
+                        disk["history"].update(generation = empty_sum(), start = 0, end = 0)
+                        disk["history"].pop("_span", None)
+                disk.update(plan = plan, timezone = timezone)
+                meter.cache.clear()
+            if disk["plan"]["enabled"]:
+                if not old["enabled"]:
+                    self._subscribe(scope, meter)
+                    self._advance(scope, meter, self._sample())
+            else:
+                meter.point, meter.cursor, meter.future = None, None, []
+                meter.busy = meter.waiting = False
+                meter.host = None
+            disk["revision"] = expected + 1
+            self._save(
+                scope, meter, expected, replace = imported is not None, dates = dates, archive = previous
+            )
+            meter.quiet = 0
+            self.wakeup.set()
+            self.meters[scope] = meter
+            if disk["plan"]["enabled"]:
+                self.active.add(scope)
+            else:
+                self.active.discard(scope)
+            return self.view(scope)
+
+    def configure(
+        self,
+        scope,
+        plan,
+        timezone,
+        expected,
+        archive = False,
+    ):
+        scope = self._identity(scope)
+        if type(archive) is not bool:
+            raise ValueError("Invalid archive option")
+        plan = validate_plan(plan)
+        if plan["enabled"] and self._owner_only(scope):
+            raise PermissionError("Only the owner can enable host metering")
+        timezone = validate_timezone(timezone)
+        if self.directory:
+            self._refresh_accounts()
+            if plan["enabled"] and not self.people.get(scope[0], ("", False))[1]:
+                raise Conflict("Inactive account")
+        with self.lock:
+            disk = self._editable(scope, expected).disk
+            old = disk["plan"]
+            if (
+                not archive
+                and old["currency"] != plan["currency"]
+                and any(row["sum"]["cost"] > 0 for row in disk["history"]["days"].values())
+            ):
+                raise MeterCurrency()
+            if not old["enabled"] or (
+                plan["enabled"]
+                and disk["timezone"] == timezone
+                and plan["currency"] == old["currency"]
+            ):
+                return self._edit(scope, expected, plan = plan, timezone = timezone, archive = archive)
+            # Do not let a regular tick charge past the cutoff or block other
+            # accounts while waiting for a delayed hardware publication.
+            self.settling.add(scope)
+        try:
+            return self._edit(
+                scope,
+                expected,
+                plan = plan,
+                timezone = timezone,
+                archive = archive,
+                boundary = self._sample(finalize = True),
+            )
+        finally:
+            with self.lock:
+                self.settling.discard(scope)
+
+    def migrate(self, scope, disk):
+        if self._owner_only(scope):
+            raise PermissionError("Only the owner can import a desktop archive")
+        return self._edit(self._identity(scope), 0, imported = validate_import(disk))
+
+    def delete(self, scope, first, last, expected):
+        for key in (first, last):
+            if (
+                not isinstance(key, str)
+                or len(key) != 10
+                or (key != "0000-01-01" and date.fromisoformat(key).isoformat() != key)
+            ):
+                raise ValueError("Invalid date")
+        return self._edit(self._identity(scope), expected, dates = (first, last))
+
+    def delete_archive(self, scope, archive_id, first, last, expected):
+        scope = self._identity(scope)
+        with self.lock:
+            if self.closed.is_set():
+                raise RuntimeError("Electricity service stopped")
+            self.store.delete_archive(scope[0], archive_id, first, last, expected)
+            self._get(scope).archives = None
+            return self.view(scope)
+
+    def gaps(self, scope, day, expected):
+        """One day in the current owner ledger. Never send the whole history on a poll."""
+        if not self.directory or scope[0] != OWNER_ACCOUNT_ID:
+            raise PermissionError("Only the owner can inspect missing measurements")
+        if not isinstance(day, str) or len(day) != 10 or date.fromisoformat(day).isoformat() != day:
+            raise ValueError("Invalid date")
+        with self.lock:
+            disk = self._editable(self._identity(scope), expected).disk
+            row = disk["history"]["days"].get(day, {})
+            summary = row.get("sum", {})
+            report = dict(
+                day = day,
+                timezone = disk["timezone"],
+                revision = disk["revision"],
+                missing = summary.get("missing", 0),
+                measured = summary.get("seconds", 0),
+                estimated = bool(summary.get("estimated")),
+                truncated = bool(row.get("gapsTruncated")),
+                rows = [dict(gap) for gap in row.get("gaps", ())],
+            )
+            if quality := row.get("quality"):
+                report.update(
+                    quality = deepcopy(quality),
+                    interpolations = sorted(
+                        (dict(event) for event in row.get("interpolations", ())),
+                        key = lambda event: event["start"],
+                    ),
+                    interpolationTruncated = bool(row.get("interpolationTruncated")),
+                )
+                # A cross-midnight quote can carry yesterday's estimate into
+                # today's price. This report describes this date's sensors only.
+                interpolated = any(
+                    quality[name] and quality[name]["interpolated"] for name in ("cpu", "gpu")
+                )
+                report["estimated"] = interpolated or bool(
+                    quality.get("partial") and report["estimated"]
+                )
+            return report
+
+    def usage(self, scope, period, first, last, expected):
+        if not self.directory or scope[0] != OWNER_ACCOUNT_ID:
+            raise PermissionError("Only the owner can read host usage")
+        scope = self._identity(scope)
+        with self.lock:
+            if self.closed.is_set():
+                raise RuntimeError("Electricity service stopped")
+            meter = self._get(scope) if expected is None else self._editable(scope, expected)
+            disk = meter.disk
+            try:
+                people = self.directory() if disk["history"]["days"] else {}
+            except Exception as exc:
+                raise RuntimeError("Account directory unavailable") from exc
+            today = _day(self.now(), get_timezone(disk["timezone"]))
+            result = energy_usage.report(
+                disk["history"], today, meter.cache, people, period, first, last
+            )
+            return dict(result, today = today, revision = disk["revision"], timezone = disk["timezone"])
+
+    def view(self, scope):
+        scope = self._identity(scope)
+        with self.lock:
+            meter = self._get(scope)
+            if meter.archives is None:
+                meter.archives = self.store.archives(scope[0])
+            disk = meter.disk
+            now = self.now()
+            tz = get_timezone(disk["timezone"])
+            today = _day(now, tz)
+            book = disk["history"]
+            history = {
+                key: book[key]
+                for key in ("last", "generation", "start", "end", "pending", "session", "legacy")
+                if key in book
+            }
+            history["days"] = {}
+            if today in book["days"]:
+                history["days"][today] = {
+                    k: v for k, v in book["days"][today].items() if k in ("sum", "run", "session")
+                }
+            totals = meter.totals(today, self.session)
+            host = {}
+            if scope[0] == OWNER_ACCOUNT_ID and self.directory:
+                # Age is relative to this process, so wall-clock corrections
+                # and time spent offline cannot trigger a false write outage.
+                yesterday = meter.cache["yesterday"]
+                host["health"] = dict(
+                    savedAt = book.get("_savedAt"),
+                    delayed = disk["plan"]["enabled"]
+                    and (meter.error or self.monotonic() - meter.last_commit >= 15),
+                    yesterday = yesterday,
+                    previousMonth = meter.cache["previousMonth"],
+                    dayBefore = book["days"].get(yesterday, {}).get("sum"),
+                    monthBefore = meter.cache["monthBefore"],
+                )
+                # Polling stops when the meter is disabled. A rename or deletion
+                # must still take effect before displaying any historical labels.
+                try:
+                    people = self.directory() if book["days"] else {}
+                except Exception:
+                    host["host"] = dict(rows = [], incomplete = True)
+                else:
+                    host["host"] = energy_usage.report(book, today, meter.cache, people)
+            elif self._owner_only(scope):
+                host["ownerOnly"] = True
+            sample = meter.point
+            if sample and 0 <= now - sample["t"] <= 8000:
+                current = dict(t = sample["t"], cpu = None, gpu = None)
+                for sensor in ("cpu", "gpu"):
+                    stamp = sample.get(sensor + "Stamp")
+                    if stamp is None or (type(stamp) in (int, float) and 0 <= now - stamp <= 8000):
+                        current[sensor] = sample.get(sensor)
+                    if sensor == "cpu" and type(stamp) in (int, float) and math.isfinite(stamp):
+                        current["cpuStamp"] = stamp
+                sample = current
+            else:
+                sample = None
+            return deepcopy(
+                dict(
+                    initialized = disk["revision"] > 0,
+                    archives = meter.archives,
+                    plan = disk["plan"],
+                    revision = disk["revision"],
+                    timezone = disk["timezone"],
+                    today = today,
+                    session = self.session,
+                    history = history,
+                    totals = totals,
+                    **host,
+                    sample = sample,
+                    rate = _tariff(disk["plan"], now, tz),
+                    error = meter.error,
+                    busy = meter.busy or meter.waiting,
+                    waiting = meter.waiting,
+                )
+            )
