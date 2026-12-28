@@ -52,6 +52,7 @@ export interface SoftwareVersions {
 }
 
 export interface GpuSample {
+  ggufOnly?: boolean;
   key: string;
   load: number | null;
   vramUsedGb: number | null;
@@ -79,6 +80,7 @@ export interface MonitorSample {
   /** The left reading is used only to clip the CPU curve of a selected window. */
   cpuWindow?: { start: number; prior?: Point };
   t: number;
+  gap?: boolean;
   cpu: number | null;
   cpuTempC: number | null;
   breakBefore?: boolean;
@@ -94,13 +96,6 @@ export interface MonitorSample {
   diskWrite: number | null;
   netRecv: number | null;
   netSent: number | null;
-}
-
-export function gpuLabel(
-  device: { visible_ordinal?: number; index?: number },
-  position: number,
-): string {
-  return `GPU ${device.visible_ordinal ?? device.index ?? position}`;
 }
 
 export const MONITOR_WINDOWS_MS = [60_000, 300_000, 900_000] as const;
@@ -171,11 +166,22 @@ function timeScale(a: MonitorSample, b: MonitorSample) {
 
 // Cache only this interval, never the overlapping eight-second driver buffer.
 // A rolling window needs to re-integrate just its clipped leading interval.
+function primaryGpu(sample: MonitorSample): GpuSample | undefined {
+  // /api/system attaches a trace to a single primary CUDA device.
+  // Additional cards discovered only by llama.cpp are outside this inventory.
+  let primary: GpuSample | undefined;
+  for (const card of sample.gpus) {
+    if (card.ggufOnly) continue;
+    if (primary) return undefined;
+    primary = card;
+  }
+  return primary;
+}
+
 function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number][]): GpuEnergy | null {
-  if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000 ||
-      a.gpus.length !== 1 || b.gpus.length !== 1) return null;
-  const x = a.gpus[0], y = b.gpus[0];
-  if (x.key !== y.key || x.powerW == null || y.powerW == null ||
+  if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000) return null;
+  const x = primaryGpu(a), y = primaryGpu(b);
+  if (!x || !y || x.key !== y.key || x.powerW == null || y.powerW == null ||
       !Number.isFinite(x.powerW) || !Number.isFinite(y.powerW) || x.powerW < 0 || y.powerW < 0) return null;
   const prev = a.gpuEnergy;
   const pending = prev && prev.through < a.t ? prev : undefined;
@@ -259,16 +265,12 @@ function firstIndex(samples: readonly MonitorSample[], start: number) {
   return lo;
 }
 
-/** Steps over 3x the median are a pause or hidden tab: charts break the line there. */
-export function chartGapMs(times: readonly number[]): number {
-  if (times.length < 3) {
-    return Number.POSITIVE_INFINITY;
-  }
-  const steps = times
-    .slice(1)
-    .map((t, index) => t - times[index])
-    .sort((a, b) => a - b);
-  return 3 * steps[Math.floor(steps.length / 2)];
+export function isPollingGap(
+  waitedMs: number,
+  intervalMs: number,
+  previousIntervalMs: number,
+): boolean {
+  return waitedMs > 3 * Math.max(intervalMs, previousIntervalMs);
 }
 
 // Arrays are immutable once published. Reuse an index across all charts in a row.
@@ -355,11 +357,12 @@ export function thinSamples(samples: readonly MonitorSample[], limit: number): M
   // Coincident extrema should not leave large blank stretches in flat series.
   const available = samples.length - limit + remaining;
   let credit = 0;
-  let decode: number | null = null, prefill: number | null = null, pause = false;
+  let decode: number | null = null, prefill: number | null = null, pause = false, pollingGap = false;
   let gap = 0;
   for (let i = 0; i < samples.length; i++) {
     const row = samples[i];
-    if (row.breakBefore || (i && row.t - samples[i-1].t > 15000)) pause = true;
+    if (row.gap) pollingGap = true;
+    if (row.breakBefore || row.gap || (i && row.t - samples[i-1].t > 15000)) pause = true;
     if (row.decode != null && (decode == null || row.decode > decode)) decode = row.decode;
     if (row.prefill != null && (prefill == null || row.prefill > prefill)) prefill = row.prefill;
     if (!selected[i]) {
@@ -373,8 +376,8 @@ export function thinSamples(samples: readonly MonitorSample[], limit: number): M
       if (!seriesBreaks?.includes(name)) (seriesBreaks ??= []).push(name);
     }
     result.push(!pause && !seriesBreaks && row.decode === decode && row.prefill === prefill
-      ? row : { ...row, breakBefore: pause, decode, prefill, seriesBreaks });
-    pause = false;
+      ? row : { ...row, breakBefore: pause, ...(pollingGap ? { gap: true } : {}), decode, prefill, seriesBreaks });
+    pause = pollingGap = false;
     decode = prefill = null;
   }
   return result;
@@ -543,6 +546,42 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
     return { kind: "busy" };
   }
   return response.active_model ? { kind: "ready" } : { kind: "offline" };
+}
+
+export interface ModelNow {
+  name: string;
+  phase: ModelPhase;
+  lastRate: number | null;
+}
+
+// The loaded model may add its quant (":Q4_K_M"); requests do not.
+function withoutQuant(model: string): string {
+  return model.replace(/:[^/\\:]*$/, "");
+}
+
+export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
+  const phase = modelPhase(response);
+  const requests = recentRequests(response, Number.POSITIVE_INFINITY);
+  const running = new Set(
+    requests.filter((entry) => entry.status === "running").map((entry) => entry.model),
+  );
+  const [only] = running.size === 1 ? running : [];
+  const name = phase.kind === "loading" ? phase.label : only || response?.active_model;
+  if (!name) {
+    return null;
+  }
+  const model = withoutQuant(name);
+  return {
+    name: model.split(/[/\\]/).pop() || name,
+    phase,
+    lastRate:
+      requests.find(
+        (entry) =>
+          entry.status === "completed" &&
+          withoutQuant(entry.model) === model &&
+          entry.tok_per_sec != null,
+      )?.tok_per_sec ?? null,
+  };
 }
 
 export function recentRequests(

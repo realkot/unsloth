@@ -5,6 +5,8 @@ import { useT } from "@/i18n";
 import { useRef, useState } from "react";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { usePower, changePlan, removeDays } from "./energy-collector";
+import { UserActivity, amount, energy, fmt, symbols } from "./energy-shares";
+import { ArchiveCosts } from "./energy-archive-ui";
 import {
   type Plan,
   meterKey,
@@ -29,22 +31,6 @@ import {
 const field =
   "min-w-0 rounded-md border bg-background px-2 py-1.5 text-sm text-foreground";
 const button = field + " hover:bg-muted disabled:opacity-40";
-const fmt = (x: number) =>
-  x.toLocaleString(undefined, {
-    maximumFractionDigits: 5,
-    minimumFractionDigits: 2,
-  });
-const symbols: Record<string, string> = {
-  RUB: "₽",
-  USD: "$",
-  EUR: "€",
-  UAH: "₴",
-  GBP: "£",
-  CNY: "¥",
-};
-const amount = (n: number | null, c: string) =>
-  n == null ? "—" : fmt(n) + " " + (symbols[c] ?? c);
-const energy = (k: number) => (k < 1 ? fmt(k * 1000) + " Wh" : fmt(k) + " kWh");
 function Line({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
@@ -59,10 +45,13 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const t = useT();
   const s = usePower(),
     p = s.plan;
-  const [period, setPeriod] = useState("Session");
+  const [selection, setPeriod] = useState<string>();
+  const period = selection ?? (s.ownerOnly ? "All time" : "Session");
   const open = () => useSettingsDialogStore.getState().openDialog("resources");
   const server = s.source === "server";
-  if (!p.enabled)
+  if (s.ownerOnly && compact) return null;
+  const history = s.ownerOnly && (s.totals?.["All time"] ?? total(s.history, "All time", s.session, Date.now()));
+  if (!p.enabled && !(history && (history.seconds || history.missing || history.tokens)))
     return compact ? null : (
       <div className="flex h-full flex-wrap items-center justify-between gap-3 rounded-2xl bg-card p-5 text-sm @max-5xl/monitor:p-3 @max-5xl/monitor:text-ui-12">
         <div>
@@ -71,12 +60,16 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
             {s.error === "import" ? t("electricity.importError")
               : s.error ? t(s.source === "legacy" ? "electricity.storage" : "electricity.serverError")
               : s.source === "checking" ? t("common.loading")
+              : s.ownerOnly ? t("electricity.ownerOnly")
               : t(server ? "electricity.serverTrack" : "electricity.track")}
           </p>
         </div>
-        <button type="button" className={button} onClick={open}>
-          {t("electricity.setup")}
-        </button>
+        {(!s.ownerOnly || !!s.archives?.length) && (
+          <button type="button" className={button} onClick={open}>
+            {t(s.ownerOnly ? "electricity.archives" : "electricity.setup")}
+          </button>
+        )}
+        {s.host && <UserActivity {...s.host} />}
       </div>
     );
   const now = Date.now();
@@ -102,6 +95,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const hourly = money(w != null && rate != null ? (w * rate) / 1000 : null);
   const message = s.error
     ? t(server ? "electricity.serverError" : "electricity.storage")
+    : s.ownerOnly ? t("electricity.ownerOnly")
     : s.backupFailed ? t("electricity.backup")
     : !s.tracking
       ? t("electricity.other")
@@ -114,7 +108,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
             : "";
   const lines = (
     <>
-      <Line label={t("electricity.power")} value={current} />
+      {!s.ownerOnly && <Line label={t("electricity.power")} value={current} />}
       <Line
         label={t("electricity.energy")}
         value={sum.seconds ? energy(sum.kwh) : "—"}
@@ -123,7 +117,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
         label={t("electricity.cost") + (partial ? "*" : "")}
         value={sum.cost === 0 && sum.unpriced > 0 ? "—" : cost}
       />
-      <Line label={t("electricity.hour")} value={hourly} />
+      {!s.ownerOnly && <Line label={t("electricity.hour")} value={hourly} />}
     </>
   );
   if (compact)
@@ -190,7 +184,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
             label={t("electricity.energy") + " · GPU"}
             value={gpu != null ? energy(gpu) : "—"}
           />
-          <Line label={t("electricity.rate") + " / kWh"} value={money(rate)} />
+          {!s.ownerOnly && <Line label={t("electricity.rate") + " / kWh"} value={money(rate)} />}
           <Line
             label={t("electricity.time")}
             value={waiting ? "—" : fmt(sum.seconds / 3600) + " h"}
@@ -221,8 +215,9 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
       </div>
       <p className="text-xs text-muted-foreground">
         {message} {warnings && <>{partial && "* "}{warnings} · </>}
-        {t("electricity.info")}
+        {server && !s.ownerOnly && <>{t("electricity.personal")} </>}{t("electricity.info")}
       </p>
+      {s.host && <UserActivity {...s.host} />}
     </section>
   );
 }
@@ -242,6 +237,7 @@ export function ElectricitySettings() {
 
 function ElectricityForm({ server }: { server: boolean }) {
   const t = useT();
+  const ownerOnly = usePower((s) => s.ownerOnly);
   const timezone = usePower((s) => s.timezone);
   const today = usePower((s) => s.today);
   const storageError = t(server ? "electricity.serverError" : "electricity.storage");
@@ -339,6 +335,7 @@ function ElectricityForm({ server }: { server: boolean }) {
       disabled={saving}
       className="energy-form min-w-0 space-y-3 py-3 text-sm"
     >
+      {ownerOnly ? <p>{t("electricity.ownerOnly")}</p> : <>
       <label className="flex items-center gap-2">
         <input
           type="checkbox"
@@ -655,6 +652,9 @@ function ElectricityForm({ server }: { server: boolean }) {
       </div>
       </>}
       {!ok && <p role="alert">{rangeError || t("electricity.invalid")}</p>}
+      {server && p.currency !== current.currency && (
+        <p role="status" className="text-xs text-muted-foreground">{t("electricity.archiveNotice")}</p>
+      )}
       <button
         type="button"
         className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-40"
@@ -663,8 +663,11 @@ function ElectricityForm({ server }: { server: boolean }) {
       >
         {t("electricity.save")}
       </button>
+      </>}
+      <ArchiveCosts onDeleted={() => show(t("electricity.deleted"))} />
       <details>
         <DisclosureSummary>{t("electricity.delete")}</DisclosureSummary>
+        {server && <p className="mt-2 text-xs text-muted-foreground">{t("electricity.archiveKeep")}</p>}
         <div className="energy-delete mt-2 flex flex-wrap items-center gap-2">
           <label>
             {t("electricity.from")}{" "}
