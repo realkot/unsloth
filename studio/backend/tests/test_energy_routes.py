@@ -223,3 +223,137 @@ def test_service_lifecycle_releases_the_writer_and_preserves_settings(tmp_path, 
 
     asyncio.run(run())
     assert samples == []
+
+
+def test_usage_is_a_private_owner_snapshot_with_no_meter_fields(api, tmp_path):
+    from test_energy_host import OWNER, setup
+
+    client, who = api
+    hw, people, service, _ = setup(tmp_path)
+    client.app.state.energy = service
+    hw.window("x", 0.25, 1, 21)
+    hw.window("y", 1, 2, 5)
+    hw.step()
+    service.tick()
+    del people["y"]
+    owner = AccountContext(*OWNER, "owner", "session")
+    who[0] = owner
+    response = client.get("usage", params = dict(period = "today", expected = 1))
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert response.json() == dict(
+        revision = 1,
+        today = "2026-12-27",
+        timezone = "UTC",
+        rows = [
+            dict(kind = "user", label = "Alice", tokens = 21, seconds = 0.75),
+            dict(kind = "retired", label = "", tokens = 5, seconds = 1),
+        ],
+    )
+    assert client.get("usage").json() == response.json()
+    assert client.get("usage?expected=0").status_code == 409
+    assert (
+        client.get("usage?period=custom&first=2026-12-27&last=2026-12-27").json() == response.json()
+    )
+    for account, status in (
+        (AccountContext("x", "Alice", "user", "session"), 403),
+        (AccountContext("x", "admin", "owner", "session"), 403),
+        (AccountContext(*OWNER, "user", "session"), 403),
+        (AccountContext(*OWNER, "owner", "key", via_api_key = True), 403),
+        (AccountContext(*OWNER, "owner"), 403),
+        (None, 401),
+    ):
+        who[0] = account
+        denied = client.get("usage?period=month")
+        assert denied.status_code == status and "Alice" not in denied.text
+
+    def offline():
+        raise OSError("directory failure")
+
+    service.directory = offline
+    who[0] = owner
+    failure = client.get("usage")
+    assert (
+        failure.status_code == 503
+        and "Alice" not in failure.text
+        and "directory failure" not in failure.text
+    )
+
+
+def test_usage_rejects_unknown_periods_and_ambiguous_dates(api, tmp_path):
+    from test_energy_host import OWNER, setup
+
+    client, who = api
+    who[0] = AccountContext(*OWNER, "owner", "session")
+    client.app.state.energy = setup(tmp_path)[2]
+    for query in (
+        "period=week",
+        "period=",
+        "period=today&first=2026-01-01",
+        "period=month&last=2026-01-01",
+        "period=all&first=&last=",
+        "period=custom",
+        "period=custom&first=2026-01-01",
+        "period=custom&last=2026-01-01",
+        "period=custom&first=2026-12-31&last=2026-01-01",
+        "period=custom&first=2026-02-29&last=2026-03-01",
+        "period=custom&first=0000-01-01&last=2026-03-01",
+        "period=custom&first=20260101&last=2026-03-01",
+        "period=custom&first=2026-01-01&last=2026-W05-1",
+        "expected=false",
+        "expected=-1",
+    ):
+        assert client.get("usage?" + query).status_code == 422, query
+
+
+def test_empty_usage_matches_the_uninitialized_snapshot_without_loading_names(api):
+    from test_energy_host import OWNER
+
+    client, who = api
+    who[0] = AccountContext(*OWNER, "owner", "session")
+    service = client.app.state.energy
+    service.now = lambda: 1798333200000
+    with pytest.raises(PermissionError):
+        service.usage(OWNER, "all", None, None, 0)
+    reads = []
+    service.directory = lambda: reads.append(True) or {}
+    with pytest.raises(PermissionError):
+        service.usage(("x", OWNER[1]), "today", None, None, 0)
+    snapshot = client.get("http://testserver/api/energy").json()
+    assert not snapshot["initialized"]
+    assert client.get("usage?period=today&expected=0").json() == dict(
+        rows = [], today = snapshot["today"], timezone = snapshot["timezone"], revision = 0
+    )
+    assert not reads
+
+
+def test_gap_log_is_owner_only_and_dates_and_revision_are_strict(api, tmp_path):
+    from test_energy_host import OWNER, setup
+
+    client, who = api
+    hw, _, service, _ = setup(tmp_path)
+    client.app.state.energy = service
+    who[0] = AccountContext(*OWNER, "owner", "session")
+    hw.step(20000)
+    service.tick()
+    today = client.get("").json()["today"]
+    path = f"gaps?day={today}&expected=1"
+    result = client.get(path)
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    data = result.json()
+    assert data["missing"] == 20 and data["measured"] == 0
+    assert data["rows"] == [dict(start = hw.t - 20000, end = hw.t, seconds = 20, reason = "pause")]
+    assert "gaps" not in client.get("").json()["history"]["days"][today]
+    assert client.get(path.replace("expected=1", "expected=0")).status_code == 409
+    for invalid in ("2024-02-30", "2024-1-01", "2024-W15-2", "0000-01-01", ""):
+        assert client.get("gaps", params = dict(day = invalid, expected = 1)).status_code == 422
+    for actor in (
+        AccountContext("x", "Alice", "user", "session"),
+        AccountContext("x", "admin", "owner", "session"),
+        AccountContext(*OWNER, "user", "session"),
+        AccountContext(*OWNER, "owner", "key", via_api_key = True),
+    ):
+        who[0] = actor
+        assert client.get(path).status_code == 403
+        assert "health" not in client.get("").json()
+    who[0] = None
+    assert client.get(path).status_code == 401

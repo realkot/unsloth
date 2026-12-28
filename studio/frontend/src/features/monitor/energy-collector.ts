@@ -16,6 +16,8 @@ import {
   type Archive, type ArchiveDates, type ArchivePage, type HostUsage,
   checkPage, pageSize, validDates, validUsage,
 } from "./energy-archive.ts";
+import { type MeterHealth, checkGaps, validHealth } from "./energy-health.ts";
+import { type UsageFilter, sameUsage, usageQuery } from "./energy-usage.ts";
 import { freshPackage, syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
 import { fetchSystemInfo } from "@/hooks/use-system";
 import { getEnergyMonitor } from "@/features/chat/api/chat-api";
@@ -61,7 +63,7 @@ function write<T>(fn: () => T) {
     return fn();
   });
 }
-type Summaries = {archives?: Archive[]; host?: HostUsage; ownerOnly?: boolean};
+type Summaries = {health?: MeterHealth; archives?: Archive[]; host?: HostUsage; ownerOnly?: boolean};
 type Snapshot = Disk & Summaries & {
   initialized: boolean;
   canImport: boolean;
@@ -78,6 +80,7 @@ type Snapshot = Disk & Summaries & {
 type State = Disk & Summaries & {
   source: "checking" | "server" | "legacy";
   timezone?: string;
+  usageZone?: string;
   today?: string;
   rate?: number | null;
   totals?: Snapshot["totals"];
@@ -167,7 +170,8 @@ function operation() {
         (s.ownerOnly !== undefined && typeof s.ownerOnly !== "boolean") ||
         (s.waiting !== undefined && typeof s.waiting !== "boolean") ||
         typeof s.initialized !== "boolean" || !valid(s.plan) ||
-        !s.history || !s.totals || !s.today || !s.timezone || typeof s.session !== "string" || !validSummaries(s) ||
+        !s.history || !s.totals || !validDates({first:s.today,last:s.today}) ||
+        typeof s.timezone !== "string" || !s.timezone || typeof s.session !== "string" || !validSummaries(s) ||
         (s.rate !== null && (!Number.isFinite(s.rate) || s.rate < 0)) ||
         !["Session", "Today", "Month", "All time", "Generation"].every(k => isTotal(s.totals[k])))
       throw Error("server");
@@ -185,6 +189,8 @@ function display(s: Snapshot) {
     current.revision === s.revision && current.ownerOnly === ownerOnly;
   const sameArchives = current.session === s.session && current.archives?.length === s.archives?.length &&
     s.archives?.every((a,i) => a.id === current.archives?.[i].id && a.revision === current.archives[i].revision);
+  const sameHost = samePlan && current.today === s.today && current.usageZone === s.timezone &&
+    sameUsage(current.host, s.host);
   usePower.setState({
     source: "server",
     ownerOnly,
@@ -194,8 +200,12 @@ function display(s: Snapshot) {
     history: s.history,
     totals: s.totals,
     archives: sameArchives ? current.archives : s.archives,
-    host: ownerOnly ? undefined : s.host,
+    health: !ownerOnly && s.health && validHealth(s.health, s.today, isTotal) ? s.health : undefined,
+    host: ownerOnly ? undefined : sameHost ? current.host : s.host,
     today: s.today,
+    // The setup form defaults to the browser's zone before initialisation.
+    // Usage dates always belong to the server's ledger.
+    usageZone: s.timezone,
     timezone: s.initialized ? s.timezone : localZone(),
     sample: ownerOnly ? null : s.sample,
     rate: ownerOnly ? null : s.rate,
@@ -317,6 +327,68 @@ async function mutate(
   } finally {
     if (op.current()) writing = false;
   }
+}
+
+export function guardUsage(host: HostUsage) {
+  const s = usePower.getState();
+  if (s.source !== "server" || serverMark !== getAuthSessionMark() ||
+      s.ownerOnly || !isAccountOwner() || !s.host || s.host !== host) throw Error("revision");
+  return s;
+}
+
+// Reads are separate from the settings/poll sequence. The host identity is
+// invalidated on a new session, revision, meter day or activity change.
+export async function readUsage(host: HostUsage, filter: UsageFilter, signal: AbortSignal): Promise<HostUsage> {
+  const epoch = getAuthSessionEpoch();
+  const guard = () => {
+    signal.throwIfAborted();
+    if (getAuthSessionEpoch() !== epoch) throw Error("revision");
+    return guardUsage(host);
+  };
+  const {revision, today, usageZone} = guard();
+  if (filter.period === "all") return host;
+  const usage = await ownerReport("usage", usageQuery(filter, revision), guard, signal);
+  if (usage?.revision !== revision || usage.today !== today || usage.timezone !== usageZone ||
+      !validUsage(usage.rows, usage.incomplete)) throw Error("server");
+  return { rows: usage.rows, incomplete: usage.incomplete };
+}
+
+// A settings change, deletion or a different login invalidates a gap report.
+// A power sample on its own does not.
+export async function readGaps(date: string, signal: AbortSignal) {
+  const {revision, session, usageZone, today} = usePower.getState();
+  if (!today || !validDates({first:date, last:today})) throw Error("invalid");
+  const epoch = getAuthSessionEpoch();
+  const guard = () => {
+    signal.throwIfAborted();
+    const s = usePower.getState();
+    if (getAuthSessionEpoch() !== epoch || serverMark !== getAuthSessionMark() ||
+        s.source !== "server" || s.ownerOnly || !isAccountOwner() || !s.health ||
+        s.revision !== revision || s.session !== session || s.usageZone !== usageZone ||
+        s.today !== today) throw Error("revision");
+  };
+  guard();
+  const query = new URLSearchParams({day:date, expected:String(revision)});
+  const report = await ownerReport("gaps", query, guard, signal);
+  return checkGaps(report, date, revision, usageZone);
+}
+
+async function ownerReport(
+  name: "usage" | "gaps", query: URLSearchParams, guard: () => void, signal: AbortSignal,
+) {
+  const response = await authFetch("/api/energy/" + name + "?" + query, {
+    cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  }, { retryNetworkErrors: false, beforeRetry: guard });
+  guard();
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403)
+      usePower.setState({ ...usePower.getInitialState(), error: "server" }, true);
+    if (response.status === 409) await refresh();
+    throw Error("server");
+  }
+  const data = await response.json();
+  guard();
+  return data;
 }
 
 export function guardArchive(archive: Archive) {

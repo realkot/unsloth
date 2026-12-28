@@ -14,12 +14,21 @@ import time
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 from storage.sqlite_gate import is_busy_error
 from utils import energy_usage
 from utils.account_context import OWNER_ACCOUNT_ID, AccountContext, run_as
-from utils.energy_math import _day, _tariff, empty_sum, erase, new_book, record
+from utils.energy_math import (
+    _CPU_MAX_STEP,
+    _day,
+    _tariff,
+    _trace,
+    empty_sum,
+    erase,
+    new_book,
+    record,
+)
 from utils.energy_store import (
     Conflict,
     LIVE,
@@ -163,6 +172,25 @@ def hardware_sample(
     return point
 
 
+def _buffered(point, mode):
+    for sensor, gap, lag, limit in (("cpu", _CPU_MAX_STEP, 2400, 32), ("gpu", 500, 500, 512)):
+        if point.get(sensor) is None:
+            if mode != "both" and mode != sensor:
+                continue
+            return False
+        trace = _trace(point.get(sensor + "Trace"), limit)
+        if len(trace) < 2:
+            return False
+        end = point["t"]
+        if end - trace[0][0] < 6500 or not 0 <= end - trace[-1][0] <= lag:
+            return False
+        if sensor == "cpu" and point.get("cpuStamp") != trace[-1][0]:
+            return False
+        if any(b[0] - a[0] > gap for a, b in zip(trace, trace[1:])):
+            return False
+    return True
+
+
 def _add(target, part):
     if part.get("seconds") or part.get("missing"):
         source = part.get("meter", "?")
@@ -224,21 +252,44 @@ class _Meter:
     archives: list | None = None
     host: energy_usage.HostUsage | None = None
     retiring: bool = False
+    quiet: int = 0
+    last_commit: float = 0.0
+
+    def committed(self, saved_at, monotonic):
+        # Expose an attempt only after the outer SQLite transaction succeeded.
+        self.disk["history"]["_savedAt"] = saved_at
+        self.last_commit = monotonic
+        self.dirty.clear()
+        self.error = False
 
     def totals(self, today, session):
         # Exclude today from the cache. Most ticks only touch this one day.
         book = self.disk["history"]
         if self.cache.get("day") != today:
             totals = {k: empty_sum() for k in ("Session", "Month", "All time")}
+            local = date.fromisoformat(today)
+            yesterday = (local - timedelta(days = 1)).isoformat()
+            previous_month = (local.replace(day = 1) - timedelta(days = 1)).isoformat()[:7]
+            month_before = None
             for key, row in book["days"].items():
                 if key == today:
                     continue
                 _add(totals["All time"], row["sum"])
                 if key[:7] == today[:7]:
                     _add(totals["Month"], row["sum"])
+                elif key[:7] == previous_month:
+                    if month_before is None:
+                        month_before = empty_sum()
+                    _add(month_before, row["sum"])
                 if row["session"] == session:
                     _add(totals["Session"], row["run"])
-            self.cache = dict(day = today, totals = totals)
+            self.cache = dict(
+                day = today,
+                totals = totals,
+                yesterday = yesterday,
+                previousMonth = previous_month,
+                monthBefore = month_before,
+            )
         out = {k: dict(s) for k, s in self.cache["totals"].items()}
         current = book["days"].get(today)
         if current:
@@ -266,11 +317,13 @@ class EnergyService:
     ):
         self.store, self.monitor, self.sampler = store, monitor, sampler
         self.now, self.interval = now, interval
+        self.monotonic = time.monotonic
         self.final_sampler = final_sampler or sampler
         self.session = uuid.uuid4().hex
         self.lock = threading.RLock()
         self.meters = {}
         self.closed = threading.Event()
+        self.wakeup = threading.Event()
         self.thread = threading.Thread(target = self._run, name = "studio-energy", daemon = True)
         self.lease = None
         self.loop = loop
@@ -317,12 +370,29 @@ class EnergyService:
 
     def stop(self):
         self.closed.set()
+        self.wakeup.set()
         if self.thread.is_alive():
             # The lifespan calls stop off the event loop. Wait for the final
             # bounded sensor read, database retries and release of the lease.
             self.thread.join()
 
+    def _can_idle(self):
+        # The background readers keep recording at full speed. Only halve
+        # settlement and SQLite writes where the next poll can reconstruct
+        # the entire interval, with margin for a delayed scheduler.
+        with self.lock:
+            if len(self.active) != 1 or self.settling:
+                return False
+            meter = self.meters.get(next(iter(self.active)))
+            if not meter or meter.error or meter.quiet < 2 or not meter.point:
+                return False
+            if not 0 <= self.now() - meter.point["t"] <= 1000:
+                return False
+            return _buffered(meter.point, meter.disk["plan"]["mode"])
+
     def _run(self):
+        arm = getattr(self.monitor, "arm_energy_idle", None) if self.interval == 3 else None
+        watching = False
         try:
             with self.lock:
                 for scope in self.active:
@@ -333,17 +403,32 @@ class EnergyService:
                     except Exception as exc:
                         _log.warning("Pending electricity subscription (%s)", type(exc).__name__)
             while not self.closed.is_set():
+                # Arm before taking the snapshot. A request racing the read
+                # or commit will cancel the extension, even if it already ended.
+                idle = False
+                if arm and self.active:
+                    idle = arm(self.wakeup)
+                    watching = True
+                elif watching:
+                    self.monitor.release_energy_idle(self.wakeup)
+                    watching = False
                 start = time.monotonic()
                 self.tick()
+                extend = idle and self._can_idle()
                 self.closed.wait(
                     max(
                         0.25 if self.interval >= 1 else 0.005,
                         self.interval - (time.monotonic() - start),
                     )
                 )
+                # Bursts never take extra samples inside the normal interval.
+                if extend and not self.closed.is_set():
+                    self.wakeup.wait(max(0, self.interval * 2 - (time.monotonic() - start)))
             self.tick(finalize = True)
         finally:
             self.closed.set()
+            if watching:
+                self.monitor.release_energy_idle(self.wakeup)
             self.lease.close()
 
     def _get(self, scope):
@@ -359,7 +444,9 @@ class EnergyService:
                 disk["plan"]["enabled"] = False
             # Recovery only mutates our snapshot. Commit the affected dates with
             # the next checkpoint, even if the new session has no settled sample.
-            self.meters[scope] = _Meter(disk, dirty = disk["history"].pop("_dirty", set()))
+            self.meters[scope] = _Meter(
+                disk, dirty = disk["history"].pop("_dirty", set()), last_commit = self.monotonic()
+            )
         return self.meters[scope]
 
     def _subscribe(self, scope, meter):
@@ -465,6 +552,17 @@ class EnergyService:
             if any(k != meter.cache.get("day") for k in book["_dirty"]):
                 meter.cache.clear()
         meter.waiting = not finalize and _waiting_for_group(meter.disk["history"], events, future)
+        quiet = (
+            previous is not None
+            and not uncertain
+            and not events
+            and not future
+            and not meter.waiting
+            and not finalize
+            and not (host_snapshot and (host_snapshot["entries"] or host_snapshot["partial"]))
+            and not (meter.host and (meter.host.running or meter.host.future))
+        )
+        meter.quiet = min(2, meter.quiet + 1) if quiet else 0
         meter.point, meter.cursor, meter.busy, meter.future = (
             sample,
             snapshot["cursor"],
@@ -489,6 +587,7 @@ class EnergyService:
             disk = {**disk, "history": {**book, "days": days}}
         if meter.future:
             disk = {**disk, "history": {**disk["history"], "_future": meter.future}}
+        saved_at = int(self.now())
         self.store.save(
             scope,
             disk,
@@ -497,10 +596,11 @@ class EnergyService:
             delete_range = dates,
             connection = connection,
             archive = archive,
+            saved_at = saved_at,
         )
         if connection is None:
-            meter.dirty.clear()
-            meter.error = False
+            meter.committed(saved_at, self.monotonic())
+        return saved_at
 
     def _sample(self, finalize = False):
         try:
@@ -518,18 +618,17 @@ class EnergyService:
                 conn.execute("SAVEPOINT meter")
                 try:
                     expected = meter.disk["revision"] - int(meter.retiring)
-                    self._save(scope, meter, expected, connection = conn)
+                    saved_at = self._save(scope, meter, expected, connection = conn)
                 except (ValueError, TypeError, Conflict, sqlite3.IntegrityError) as exc:
                     conn.execute("ROLLBACK TO meter")
                     meter.error = True
                     _log.warning("Invalid electricity checkpoint (%s)", type(exc).__name__)
                 else:
-                    successful.append((scope, meter))
+                    successful.append((scope, meter, saved_at))
                 finally:
                     conn.execute("RELEASE meter")
-        for scope, meter in successful:
-            meter.dirty.clear()
-            meter.error = False
+        for scope, meter, saved_at in successful:
+            meter.committed(saved_at, self.monotonic())
             if meter.retiring:
                 self.active.discard(scope)
                 meter.retiring = False
@@ -692,7 +791,11 @@ class EnergyService:
                     priced = any(row["sum"]["cost"] > 0 for row in disk["history"]["days"].values())
                     if different and priced and not archive:
                         raise MeterCurrency()
-                    if priced or (archive and disk["history"]["days"]):
+                    # Day buckets and user durations are already aggregated in the
+                    # previous zone, even when electricity was free or unpriced.
+                    if priced or (
+                        (archive or timezone != disk["timezone"]) and disk["history"]["days"]
+                    ):
                         previous = disk.copy()
                         disk["history"] = new_book()
                         disk["history"]["last"] = meter.point["t"] if meter.point else self.now()
@@ -719,6 +822,8 @@ class EnergyService:
             self._save(
                 scope, meter, expected, replace = imported is not None, dates = dates, archive = previous
             )
+            meter.quiet = 0
+            self.wakeup.set()
             self.meters[scope] = meter
             if disk["plan"]["enabled"]:
                 self.active.add(scope)
@@ -800,6 +905,45 @@ class EnergyService:
             self._get(scope).archives = None
             return self.view(scope)
 
+    def gaps(self, scope, day, expected):
+        """One day in the current owner ledger. Never send the whole history on a poll."""
+        if not self.directory or scope[0] != OWNER_ACCOUNT_ID:
+            raise PermissionError("Only the owner can inspect missing measurements")
+        if not isinstance(day, str) or len(day) != 10 or date.fromisoformat(day).isoformat() != day:
+            raise ValueError("Invalid date")
+        with self.lock:
+            disk = self._editable(self._identity(scope), expected).disk
+            row = disk["history"]["days"].get(day, {})
+            summary = row.get("sum", {})
+            return dict(
+                day = day,
+                timezone = disk["timezone"],
+                revision = disk["revision"],
+                missing = summary.get("missing", 0),
+                measured = summary.get("seconds", 0),
+                truncated = bool(row.get("gapsTruncated")),
+                rows = [dict(gap) for gap in row.get("gaps", ())],
+            )
+
+    def usage(self, scope, period, first, last, expected):
+        if not self.directory or scope[0] != OWNER_ACCOUNT_ID:
+            raise PermissionError("Only the owner can read host usage")
+        scope = self._identity(scope)
+        with self.lock:
+            if self.closed.is_set():
+                raise RuntimeError("Electricity service stopped")
+            meter = self._get(scope) if expected is None else self._editable(scope, expected)
+            disk = meter.disk
+            try:
+                people = self.directory() if disk["history"]["days"] else {}
+            except Exception as exc:
+                raise RuntimeError("Account directory unavailable") from exc
+            today = _day(self.now(), get_timezone(disk["timezone"]))
+            result = energy_usage.report(
+                disk["history"], today, meter.cache, people, period, first, last
+            )
+            return dict(result, today = today, revision = disk["revision"], timezone = disk["timezone"])
+
     def view(self, scope):
         scope = self._identity(scope)
         with self.lock:
@@ -824,6 +968,18 @@ class EnergyService:
             totals = meter.totals(today, self.session)
             host = {}
             if scope[0] == OWNER_ACCOUNT_ID and self.directory:
+                # Age is relative to this process, so wall-clock corrections
+                # and time spent offline cannot trigger a false write outage.
+                yesterday = meter.cache["yesterday"]
+                host["health"] = dict(
+                    savedAt = book.get("_savedAt"),
+                    delayed = disk["plan"]["enabled"]
+                    and (meter.error or self.monotonic() - meter.last_commit >= 15),
+                    yesterday = yesterday,
+                    previousMonth = meter.cache["previousMonth"],
+                    dayBefore = book["days"].get(yesterday, {}).get("sum"),
+                    monthBefore = meter.cache["monthBefore"],
+                )
                 # Polling stops when the meter is disabled. A rename or deletion
                 # must still take effect before displaying any historical labels.
                 try:
