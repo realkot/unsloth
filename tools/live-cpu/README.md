@@ -50,12 +50,17 @@ The native shell and the Python backend must match the installed Desktop release
 Backups use file basenames. Restore the executable and the following files from the same backup relative to the installed studio/backend directory.
 
 - main.py
-- routes/system_live.py and routes/inference.py
+- routes/system_live.py, routes/inference.py and routes/accounts.py
 - core/inference/api_monitor.py
 - utils/gpu_power.py
 - routes/energy.py
 - utils/energy_math.py, utils/energy_service.py and utils/energy_store.py
+- utils/energy_archives.py and utils/energy_usage.py
 
 An .absent marker identifies a module added by this installation. Remove only the corresponding added module during a manual rollback. The installer rolls back file replacements if a write fails. The SQLite database in the Studio data directory is independent of the program backup. Preserve the whole energy directory with Studio stopped before a manual restoration.
+
+The archive upgrade requires all twelve Python modules on Desktop 0.1.942-beta. An incomplete cached checkout requires a rebuild. The installer accepts the stock accounts route or an already matching copy. It rejects local edits to that route, even when a copy exists in the previous directory. On earlier browser-meter releases it leaves account management and server meter files alone.
+
+Before upgrading, keep a separate copy of the energy directory with Desktop fully closed. The new meter registers historical data as account archives and keeps live readings separately. Older builds cannot display the new archive and usage data. Restoring a pre-upgrade database replaces later readings and settings. Preserve the newer directory separately before reverting.
 
 The electricity card uses the backend session. The monitor charts still show the selected viewing window. A tray session continues to account for the whole machine while the backend runs. A full quit ends the session. See [the electricity guide](../../studio/frontend/src/features/monitor/electricity.md) for storage, tariffs, old clients and measurement boundaries.

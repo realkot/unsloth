@@ -1,13 +1,167 @@
 """Check Desktop reapplication using only temporary fixture files."""
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import install_cpu
 
 
+class DesktopUpgrade(unittest.TestCase):
+    """Run the actual installer on a separate Studio tree and a fake executable."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"])))
+        self.repo = Path(__file__).resolve().parents[2]
+        self.src = root / "checkout/studio/backend"
+        self.dst = root / "studio/backend"
+        self.backups = root / "backups"
+        self.app = root / "unsloth-studio.exe"
+        self.app.write_bytes(b"old")
+        (root / "CpuReader.exe").touch()
+        built = root / "build/target/release" / self.app.name
+        built.parent.mkdir(parents=True)
+        built.write_bytes(b"new")
+        self.enterContext(patch.multiple(
+            install_cpu, app=self.app, studio=self.dst.parent, package=root / "build",
+            root=root / "checkout", helper=root,
+        ))
+        environment = dict(os.environ, CPU_ORIGINAL_REPO=str(self.repo), CPU_VERSION="0.1.942-beta")
+        self.enterContext(patch.object(os, "environ", environment))
+        self.enterContext(patch.object(install_cpu, "ver", side_effect=lambda _: os.environ["CPU_VERSION"]))
+        self.enterContext(patch.object(install_cpu.sys, "argv", ["install_cpu.py"]))
+        check_output = subprocess.check_output
+
+        def commands(args, **kwargs):
+            if args[0] == "tasklist":
+                return ""
+            return check_output(args, **kwargs)
+
+        self.enterContext(patch.object(subprocess, "check_output", side_effect=commands))
+        for name in (
+            "main.py", "routes/system_live.py", "routes/inference.py", "core/inference/api_monitor.py",
+            "utils/gpu_power.py", "routes/energy.py", "utils/energy_math.py",
+            "utils/energy_store.py", "utils/energy_service.py", "routes/accounts.py",
+        ):
+            for folder in (self.src, self.dst):
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_bytes(b"# unchanged")
+        for name in ("utils/energy_archives.py", "utils/energy_usage.py"):
+            (self.src / name).write_bytes(b"# new")
+
+    def test_account_upgrade_backs_up_original_and_marks_both_new_modules(self):
+        name = "routes/accounts.py"
+        original = subprocess.check_output(
+            ["git", "show", "v0.1.942-beta:studio/backend/" + name], cwd=self.repo,
+        )
+        (self.dst / name).write_bytes(original)
+        (self.src / name).write_bytes(b"# account retirement")
+        with patch.object(install_cpu.sys, "argv", ["install_cpu.py", "--check"]):
+            install_cpu.install()
+        self.assertEqual(self.app.read_bytes(), b"old")
+        self.assertFalse(self.backups.exists())
+        install_cpu.install()
+        backup, = self.backups.iterdir()
+        self.assertEqual((self.dst / name).read_bytes(), b"# account retirement")
+        self.assertEqual((backup / "accounts.py").read_bytes(), original)
+        for module in ("energy_archives.py", "energy_usage.py"):
+            self.assertEqual((self.dst / "utils" / module).read_bytes(), b"# new")
+            self.assertTrue((backup / (module + ".absent")).is_file())
+        install_cpu.install()
+        self.assertEqual(list(self.backups.iterdir()), [backup])
+
+    def test_reject_account_edits_even_if_copied_to_previous(self):
+        previous = install_cpu.package / "previous"
+        previous.mkdir()
+        (previous / "accounts.py").write_bytes(b"# local")
+        (self.dst / "routes/accounts.py").write_bytes(b"# local")
+        with self.assertRaisesRegex(RuntimeError, "routes/accounts.py"):
+            install_cpu.install()
+        self.assertEqual(self.app.read_bytes(), b"old")
+        self.assertFalse(self.backups.exists())
+
+    def test_reject_unrecognized_added_modules_before_changing_anything(self):
+        for name in ("utils/energy_archives.py", "utils/energy_usage.py"):
+            with self.subTest(name=name):
+                target = self.dst / name
+                target.write_bytes(b"# local")
+                with self.assertRaisesRegex(RuntimeError, name):
+                    install_cpu.install()
+                self.assertEqual(target.read_bytes(), b"# local")
+                self.assertEqual(self.app.read_bytes(), b"old")
+                self.assertFalse(self.backups.exists())
+                target.unlink()
+
+    def test_missing_server_sources_never_downgrade_to_browser_meter(self):
+        for name in ("routes/energy.py", "routes/accounts.py", "utils/energy_archives.py", "utils/energy_usage.py"):
+            with self.subTest(name=name):
+                path = self.src / name
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(RuntimeError, name):
+                    install_cpu.install()
+                self.assertEqual(self.app.read_bytes(), b"old")
+                self.assertFalse(self.backups.exists())
+                path.write_bytes(original)
+
+    def test_browser_meter_does_not_require_or_install_server_modules(self):
+        os.environ["CPU_VERSION"] = "0.1.941-beta"
+        (self.src / "routes/energy.py").unlink()
+        (self.src / "routes/accounts.py").unlink()
+        install_cpu.install()
+        self.assertEqual(self.app.read_bytes(), b"new")
+        self.assertFalse((self.dst / "utils/energy_usage.py").exists())
+        backup, = self.backups.iterdir()
+        self.assertFalse((backup / "accounts.py").exists())
+
+    def test_module_created_after_preflight_is_never_overwritten(self):
+        target = self.dst / "utils/energy_archives.py"
+
+        def finish_process_check(*args, **kwargs):
+            target.write_bytes(b"# local")
+            return ""
+
+        with patch.object(subprocess, "check_output", side_effect=finish_process_check):
+            with self.assertRaises((RuntimeError, FileExistsError)):
+                install_cpu.install()
+        self.assertEqual(self.app.read_bytes(), b"old")
+        self.assertEqual(target.read_bytes(), b"# local")
+
+
 class Reapply(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(os, "environ", dict(os.environ)))
+
+    def test_check_reports_rebuild_for_a_cached_pre_archive_checkout(self):
+        import reapply
+
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            tag = "v0.1.942-beta"
+            backend = root / ("source-" + tag) / "studio/backend"
+            for name in install_cpu.BACKEND:
+                if name == "utils/energy_archives.py":
+                    continue
+                file = backend / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            binary = root / "target/release/unsloth-studio.exe"
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            (root / "CpuReader.exe").touch()
+            (root / ("built-" + tag)).write_text("stale")
+            with (
+                patch.object(reapply, "build", root),
+                patch.object(reapply, "helper", root),
+                patch.object(reapply, "ver", return_value=tag[1:]),
+                patch.object(reapply.sys, "argv", ["reapply.py", "--check"]),
+                patch.object(reapply, "patch_for_source", return_value=b"fixture"),
+                self.assertRaisesRegex(RuntimeError, "rebuild required"),
+            ):
+                reapply.main()
+
     def test_server_cache_includes_all_backend_modules(self):
         import reapply
 
@@ -20,7 +174,7 @@ class Reapply(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"old")
             before = install_cpu.backend_identity(root)
-            for name in install_cpu.NEW_BACKEND:
+            for name in install_cpu.BACKEND:
                 path = root / "studio/backend" / name
                 path.write_bytes(b"change")
                 self.assertNotEqual(before, install_cpu.backend_identity(root))
@@ -66,6 +220,23 @@ class Reapply(unittest.TestCase):
     def test_reject_edits_to_server_modules(self):
         for name in install_cpu.NEW_BACKEND:
             self.assertFalse(install_cpu.known_power_backend("0.1.942-beta", name, b"edited"))
+
+    def test_942_upgrade_only_accepts_reviewed_pre_archive_files_at_original_paths(self):
+        repo = Path(__file__).resolve().parents[2]
+        revision = "14ead442ea5d00f0f9ada44f5deb9245c3519576"
+        for name in (
+            "main.py", "core/inference/api_monitor.py", "routes/energy.py",
+            "utils/energy_math.py", "utils/energy_store.py", "utils/energy_service.py",
+        ):
+            with self.subTest(name=name):
+                data = subprocess.check_output(
+                    ["git", "show", f"{revision}:studio/backend/{name}"], cwd=repo,
+                )
+                accepted = install_cpu.known_power_backend
+                self.assertTrue(accepted("0.1.942-beta", name, data))
+                self.assertFalse(accepted("0.1.942-beta", name, data + b"# edited"))
+                self.assertFalse(accepted("0.1.942-beta", "routes/accounts.py", data))
+                self.assertFalse(accepted("0.1.943-beta", name, data))
 
     def test_driver_module_is_rolled_back_and_never_replaces_an_unknown_file(self):
         with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:

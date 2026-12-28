@@ -4,6 +4,7 @@ import sys
 import shutil
 import subprocess
 import os
+import re
 import time
 from pathlib import Path
 
@@ -32,10 +33,21 @@ def norm(b):
     return b.replace(b"\r\n", b"\n")
 
 
-NEW_BACKEND = ("utils/gpu_power.py", "routes/energy.py", "utils/energy_math.py",
-               "utils/energy_store.py", "utils/energy_service.py")
-BACKEND = ("main.py", "routes/system_live.py", "routes/inference.py", "core/inference/api_monitor.py",
-           *NEW_BACKEND)
+LEGACY_BACKEND = (
+    "main.py", "routes/system_live.py", "routes/inference.py",
+    "core/inference/api_monitor.py", "utils/gpu_power.py",
+)
+SERVER_ADDITIONS = (
+    "routes/energy.py", "utils/energy_math.py", "utils/energy_store.py",
+    "utils/energy_service.py", "utils/energy_archives.py", "utils/energy_usage.py",
+)
+NEW_BACKEND = ("utils/gpu_power.py", *SERVER_ADDITIONS)
+BACKEND = (*LEGACY_BACKEND, "routes/accounts.py", *SERVER_ADDITIONS)
+
+
+def server_release(tag):
+    match = re.match(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-|$)", tag)
+    return bool(match and tuple(map(int, match.groups())) >= (0, 1, 942))
 
 
 def backend_identity(src):
@@ -43,8 +55,6 @@ def backend_identity(src):
     digest = hashlib.sha256()
     for name in BACKEND:
         file = src / "studio/backend" / name
-        if not file.exists() and name in NEW_BACKEND[1:] and not (src / "studio/backend/routes/energy.py").exists():
-            continue  # Older browser-meter releases.
         digest.update(name.encode() + b"\0" + hashlib.sha256(norm(file.read_bytes())).digest())
     return digest.digest()
 
@@ -78,8 +88,17 @@ def known_power_backend(release, name, data):
             "utils/energy_store.py": "1269197b1c5252091a139e34834da1a98b9812b6e6d9a6e3767a721e60f0c8d3",
             "utils/energy_service.py": "b1db071f36119e50a46080b7394797bcd28dcf2da34706af715a5a724deae9ea",
         }
+        # Last 942 Desktop build before per-account archives (14ead442).
+        before_archives = {
+            "main.py": "bfe9489483a22e4a84224ab23a29edbccbefacb216245bd15978b200d85b8c4b",
+            "core/inference/api_monitor.py": "70153ff9274273f6a38a8a277b065203aa1014466ad666c163243ed3a3949fb4",
+            "routes/energy.py": "ffcfbba49e92e7894e7373c3ac641c01e1d217496b7110cd52d47a8de512fba8",
+            "utils/energy_math.py": "49614eb34293998125f7102166cef0b36fe6c89301141b19534ab22e3897f153",
+            "utils/energy_store.py": "910eb5ee4eaf4abedf7d02d78b3ce3e65d08403d0329f702a7581502ecc741c3",
+            "utils/energy_service.py": "18e7c43bb96279ae8aa26f47cd83e344eebb570f068a44068b286926402898bf",
+        }
         return hashlib.sha256(norm(data)).hexdigest() in (
-            previous.get(name), settled.get(name), desktop_27686.get(name),
+            previous.get(name), settled.get(name), desktop_27686.get(name), before_archives.get(name),
         )
     # Only the two files replaced by the CPU history update on this release.
     previous = {
@@ -95,38 +114,44 @@ def install():
     if release != ver(built) or release != os.environ["CPU_VERSION"]:
         raise RuntimeError("Build does not match installed release")
     original_repo = Path(os.environ.get("CPU_ORIGINAL_REPO", root))
-    files = {app: built}
-    changes = {app: built} if app.read_bytes() != built.read_bytes() else {}
-    for rel in BACKEND:
+    before = {app: app.read_bytes()}
+    changes = {app: built} if before[app] != built.read_bytes() else {}
+    server = server_release("v" + release)
+    for rel in (BACKEND if server else LEGACY_BACKEND):
         target = studio / "backend" / rel
         src = root / "studio/backend" / rel
-        if rel in NEW_BACKEND[1:] and not (root / "studio/backend/routes/energy.py").exists():
-            continue
+        if not src.is_file() or src.is_symlink():
+            raise RuntimeError("Missing or linked build file: " + rel)
+        if target.is_symlink():
+            raise RuntimeError("Unexpected local changes: " + rel)
         ast.parse(src.read_bytes())
+        current = target.read_bytes() if target.exists() else None
+        before[target] = current
         if rel in NEW_BACKEND:
-            if target.is_symlink():
-                raise RuntimeError("Unexpected local changes: " + rel)
-            if not target.exists():
+            if current is None:
                 changes[target] = src
-            elif norm(target.read_bytes()) != norm(src.read_bytes()):
-                if not known_power_backend(release, rel, target.read_bytes()):
+            elif norm(current) != norm(src.read_bytes()):
+                if not known_power_backend(release, rel, current):
                     raise RuntimeError("Unexpected local changes: " + rel)
                 changes[target] = src
-            files[target] = src
             continue
-        if norm(target.read_bytes()) != norm(src.read_bytes()):
+        if current is None:
+            raise RuntimeError("Missing installation file: " + rel)
+        if norm(current) != norm(src.read_bytes()):
             changes[target] = src
             original = subprocess.check_output(
                 ["git", "-C", str(original_repo), "show", "v" + release + ":studio/backend/" + rel]
             )
-            if norm(target.read_bytes()) != norm(original):
+            if norm(current) != norm(original):
                 previous = package / "previous" / target.name
-                allowed = previous.exists() and previous.read_bytes() == target.read_bytes()
+                # The unversioned fallback predates server accounting and must
+                # never authorize replacing an edited account-management route.
+                allowed = not server and previous.exists() and previous.read_bytes() == current
                 if not allowed:
-                    allowed = known_power_backend(release, rel, target.read_bytes())
+                    allowed = known_power_backend(release, rel, current)
                 # Known pre-history release of the meter on the 940 Desktop tag.
                 if not allowed and release == "0.1.940-beta" and rel == "main.py":
-                    allowed = hashlib.sha256(norm(target.read_bytes())).hexdigest() == (
+                    allowed = hashlib.sha256(norm(current)).hexdigest() == (
                         "08a9daa256b7efe8b1146b747ec706d5820b75f5c6b2c01b9c9f270aac5bab19"
                     )
                 if not allowed and release == "0.1.939-beta":
@@ -140,12 +165,11 @@ def install():
                             ["git", "-C", str(original_repo), "show", revision + ":studio/backend/" + rel],
                             capture_output=True,
                         )
-                        if known.returncode == 0 and norm(known.stdout) == norm(target.read_bytes()):
+                        if known.returncode == 0 and norm(known.stdout) == norm(current):
                             allowed = True
                             break
                 if not allowed:
                     raise RuntimeError("Unexpected local changes: " + rel)
-        files[target] = src
     if not changes:
         print("Already applied")
         return
@@ -167,13 +191,17 @@ def install():
         package.parent / "backups" / ("native-" + release + "-" + time.strftime("%Y%m%d-%H%M%S"))
     )
     backup.mkdir(parents=True)
-    for dst in files:
-        if dst.exists():
-            shutil.copy2(dst, backup / dst.name)
-        elif dst in {studio / "backend" / name for name in NEW_BACKEND}:
+    for dst, snapshot in before.items():
+        # A file created or edited after preflight is not a trusted original.
+        if dst.is_symlink() or (snapshot is None and dst.exists()):
+            raise RuntimeError("Installation changed: " + dst.name)
+        if snapshot is None:
             (backup / (dst.name + ".absent")).touch()
         else:
-            raise RuntimeError("Missing installation file: " + dst.name)
+            saved = backup / dst.name
+            shutil.copy2(dst, saved)
+            if saved.read_bytes() != snapshot:
+                raise RuntimeError("Installation changed: " + dst.name)
     apply_files(changes, backup)
     print("Installed", release, "backups", backup)
 

@@ -12,13 +12,15 @@ from importlib.metadata import version
 here = Path(__file__).resolve().parent
 repo = here.parents[1]
 build = repo.parent / "build"
-os.environ["CPU_BUILD"] = str(build)
-from install_cpu import app, ver, helper, build_identity, backend_identity
+os.environ.setdefault("CPU_BUILD", str(build))
+from install_cpu import (
+    BACKEND, LEGACY_BACKEND, app, ver, helper, build_identity, backend_identity, server_release,
+)
 
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
 # Each pair describes an upstream tree and its corresponding Desktop changes.
 SERVER_BASE = "v0.1.942-beta"
-SERVER_SOURCE = "14ead442ea5d00f0f9ada44f5deb9245c3519576"
+SERVER_SOURCE = "05c7343ab30673f1bee2da83f2a2648fda4f7b04"
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
 POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"
@@ -28,11 +30,6 @@ REVIEW_BASE = "5bb73d90070f5bb2e5156a6757ddbc868735e0c1"
 REVIEW_SOURCE = "918ab87bfeea2a13467f3239e3cca6cc6ea08619"
 PANEL_BASE = "9d1e45d10c673df962682fd3bfe253c49ee0a7da"
 PANEL_SOURCE = "6b793363b764a46de3e405720e109444cd4993f5"
-
-
-def server_release(tag):
-    match = re.match(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-|$)", tag)
-    return bool(match and tuple(map(int, match.groups())) >= (0, 1, 942))
 
 
 def patch_for_source(src, tag):
@@ -53,6 +50,7 @@ def release_patch(base=BASE, revision=RELEASE_SOURCE):
 
 
 def install_from(src, original_repo):
+    os.environ["CPU_BUILD"] = str(build)
     os.environ["CPU_REPO"] = str(src)
     os.environ["CPU_ORIGINAL_REPO"] = str(original_repo)
     run(repo, sys.executable, "-B", here / "test_cpu.py")
@@ -113,10 +111,10 @@ def main():
     review = b"" if server else release_patch(REVIEW_BASE, REVIEW_SOURCE)
     if not patch or (not server and not (power and history and review)):
         raise RuntimeError("Missing monitor changes")
+    modules = BACKEND if server else LEGACY_BACKEND
     if (
         "--rebuild" in sys.argv
-        or not (src / "studio/backend/utils/gpu_power.py").is_file()
-        or (server and not (src / "studio/backend/routes/energy.py").is_file())
+        or any(not (src / "studio/backend" / name).is_file() for name in modules)
         or not binary.exists()
         or ver(binary) != release
         or not marker.exists()
@@ -155,6 +153,7 @@ def main():
             CARGO_PROFILE_RELEASE_CODEGEN_UNITS="64",
             CARGO_PROFILE_RELEASE_DEBUG="0",
             NODE_OPTIONS="--max-old-space-size=6144",
+            NODE_PATH=str(src / "studio/frontend/node_modules"),
             npm_config_cache=str(build / "npm-cache"),
             TAURI_CONFIG=json.dumps({"version": release}),
             UNSLOTH_DESKTOP_BACKEND_VERSION=version("unsloth"),
@@ -172,8 +171,9 @@ def main():
         )
         run(front, "node", npm, "run", "build")
         run(src / "studio/src-tauri", "cargo", "build", "--locked", "--release", "-j", "10")
+        identity = build_identity(binary, tag, patch + power + history + review + (backend_identity(src) if server else b""))
         source_pointer.write_text(src.parent.name)
-        marker.write_text(build_identity(binary, tag, patch + power + history + review + (backend_identity(src) if server else b"")))
+        marker.write_text(identity)
     install_from(src, src if (src / ".git").exists() else repo)
 
 
