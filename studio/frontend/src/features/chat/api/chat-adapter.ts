@@ -119,6 +119,7 @@ import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
+import { takeTemporaryChatDraft } from "../utils/temporary-chat-draft";
 import {
   IMAGE_SENTINEL_TOOLS,
   PICTURE_CHAT_TOOLS,
@@ -142,6 +143,7 @@ import {
   mcpUiReplayImages,
 } from "../mcp-apps/mcp-ui";
 import { isMcpToolName } from "../utils/mcp-tool-name";
+import { parseNetworkRequest, userNamedHost } from "../utils/network-request";
 import { userMessageIdRequestField } from "../utils/rewind";
 import {
   type McpImage,
@@ -571,15 +573,18 @@ import {
   LoadModelError,
   loadModel,
   newResumableStreamId,
+  endingAtTokenLimit,
   streamChatCompletions,
   StreamInterruptedError,
   validateModel,
+  resolveNetworkRequest,
 } from "./chat-api";
 import {
   type AgentsMdRecord,
   agentsMdEditCount,
   composeChatInstructions,
   EMPTY_AGENTS_MD,
+  waitForProjectInstructions,
 } from "../utils/agents-md";
 import { holdTemporaryChat } from "../utils/temporary-chat-end";
 import {
@@ -604,6 +609,7 @@ import { mergeGoogleNativeParts } from "../utils/google-native-parts";
 import { cancelResearchHandoff, cancelResearchRun, createResearchRun } from "./research-api";
 import type { CreateResearchRunInput, ResearchMessageMetadata } from "../types/research";
 import {
+  askChatGenerationSupport,
   cancelChatGenerationRun,
   ChatGenerationStalledError,
   chatGenerationStopPlan,
@@ -695,12 +701,6 @@ const EXTERNAL_ROUTING_REFUSALS: Record<
   ExternalRoutingUnavailableReason,
   { title: string; description: string; error: string }
 > = {
-  "connections-disabled": {
-    title: "Model providers are turned off.",
-    description:
-      "Turn on Enable model providers in Settings → Model providers to use hosted models.",
-    error: "Model providers are turned off.",
-  },
   "connection-missing": {
     title: "Provider not found.",
     description: "Open Settings → Model providers and add it again.",
@@ -2830,21 +2830,19 @@ async function resolveProjectInstructions(
 }
 
 const AGENTS_MD_TTL_MS = 2_000;
-const agentsMdByProject = new Map<
-  string,
-  { at: number; edits: number; value: Promise<AgentsMdRecord> }
->();
+let globalAgentsMd: { at: number; edits: number; value: Promise<AgentsMdRecord> } | null = null;
 
 function resolveAgentsMd(projectId: string | null): Promise<AgentsMdRecord> {
-  const key = projectId ?? "";
+  // Project instructions can change on disk between the token count and the send.
+  if (projectId) return getChatAgentsMd(projectId).catch(() => EMPTY_AGENTS_MD);
   const now = Date.now();
   const edits = agentsMdEditCount();
-  const hit = agentsMdByProject.get(key);
+  const hit = globalAgentsMd;
   if (hit && hit.edits === edits && now - hit.at < AGENTS_MD_TTL_MS) {
     return hit.value;
   }
-  const value = getChatAgentsMd(projectId).catch(() => EMPTY_AGENTS_MD);
-  agentsMdByProject.set(key, { at: now, edits, value });
+  const value = getChatAgentsMd(null).catch(() => EMPTY_AGENTS_MD);
+  globalAgentsMd = { at: now, edits, value };
   return value;
 }
 
@@ -2914,17 +2912,22 @@ async function instructionParts(
   opts?: { agentsMd?: boolean; clock?: Date },
 ): Promise<InstructionParts> {
   const projectId = await resolveProjectId(threadId, readThreadRecord);
+  if (projectId && opts?.agentsMd) await waitForProjectInstructions(projectId);
   const [projectInstructions, agentsMd] = await Promise.all([
     // Copies and exports need saved instructions even if the folder is offline.
     resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
+  if (!agentsMd) return { projectInstructions, globalSystemPrompt: "" };
+  const clock = opts?.clock ?? systemPromptClock(threadId);
   return {
     agentsMd,
-    projectInstructions,
-    globalSystemPrompt: opts?.agentsMd
-      ? resolveGlobalSystemPrompt(opts.clock ?? systemPromptClock(threadId))
-      : "",
+    projectInstructions: resolveSystemPromptVariables(
+      agentsMd.projectInstructions ?? projectInstructions,
+      "",
+      clock,
+    ).trim(),
+    globalSystemPrompt: resolveGlobalSystemPrompt(clock),
   };
 }
 
@@ -5161,6 +5164,7 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
+      const draftEpoch = useChatRuntimeStore.getState().draftEpoch;
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
       const besideProjectIdAtSend =
@@ -5208,6 +5212,8 @@ export function createOpenAIStreamAdapter(
       const temporaryChatField =
         browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
       if (resolvedThreadId && temporaryChatField.temporary_chat) holdTemporaryChat(resolvedThreadId);
+      const startsChat = rawMessages.filter((message) => message.role === "user").length === 1;
+      const temporaryDraftField = startsChat && temporaryChatField.temporary_chat ? takeTemporaryChatDraft(draftEpoch) : {};
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
@@ -5747,6 +5753,14 @@ export function createOpenAIStreamAdapter(
       ) {
         throw new Error("The loaded LoRA changed. Reload the adapter saved with this comparison.");
       }
+      const chatRunsSupported =
+        resolvedThreadId &&
+        unstable_assistantMessageId &&
+        !isThreadIncognito(resolvedThreadId)
+          ? askChatGenerationSupport(resolvedThreadId)
+          : undefined;
+      // Fills the cache the instructions read below.
+      void resolveAgentsMd(composerProjectIdAtSend);
       const sandboxSessionId = await resolveSandboxSessionId(
         resolvedThreadId,
         readThreadRecord,
@@ -6779,6 +6793,7 @@ export function createOpenAIStreamAdapter(
       let contextWindowExceeded = false;
       let quoteCut = false;
       let repeating = false;
+      let tokenLimit = false;
       let reasoningCheckpoint: boolean | undefined;
       // Provisional reason on every yield, as aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
@@ -7461,7 +7476,6 @@ export function createOpenAIStreamAdapter(
                 state.activeThreadId,
                 state.params,
                 connections.providers,
-                connections.connectionsEnabled,
               ];
             },
             (check) => {
@@ -8022,6 +8036,7 @@ export function createOpenAIStreamAdapter(
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
               requestPayload = { ...requestPayload, ...temporaryChatField };
+              requestPayload = { ...requestPayload, ...temporaryDraftField };
               // No tool nudge in character, even with --enable-tools: replies often say "I'll".
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
@@ -8054,9 +8069,9 @@ export function createOpenAIStreamAdapter(
                 generationDecision = "legacy";
               } else {
                 const admission = explicitStopSignal(runSignal);
-                const supported = await supportsChatGenerationRuns(
-                  resolvedThreadId!,
-                  admission.signal,
+                const supported = await (
+                  chatRunsSupported?.(admission.signal) ??
+                  supportsChatGenerationRuns(resolvedThreadId!, admission.signal)
                 ).finally(admission.dispose);
                 if (!supported) {
                   generationDecision = "legacy";
@@ -8193,15 +8208,17 @@ export function createOpenAIStreamAdapter(
             const sourceStream =
               generationDecision === "durable"
                 ? durableStream()
-                : streamChatCompletions(
-                    requestPayload,
-                    runSignal,
-                    servedContextLength,
-                    kvCacheHint,
-                    runtime.keepRunningWhenTabClosed === true &&
-                      !turnRequiresLegacyStream(requestPayload)
-                      ? { resumable: resumableLegacyStream(cancelId) }
-                      : undefined,
+                : endingAtTokenLimit(
+                    streamChatCompletions(
+                      requestPayload,
+                      runSignal,
+                      servedContextLength,
+                      kvCacheHint,
+                      runtime.keepRunningWhenTabClosed === true &&
+                        !turnRequiresLegacyStream(requestPayload)
+                        ? { resumable: resumableLegacyStream(cancelId) }
+                        : undefined,
+                    ),
                   );
             const canPublish = createStreamPublishGate();
             deferLiveArgsParse = () => canPublish.hold();
@@ -8304,6 +8321,12 @@ export function createOpenAIStreamAdapter(
 
               if (chunk.repeating) {
                 repeating = true;
+                continue;
+              }
+
+              if (chunk.token_limit) {
+                tokenLimit = true;
+                notifyPromptQueueRunFailed(resolvedThreadId);
                 continue;
               }
 
@@ -8644,6 +8667,25 @@ export function createOpenAIStreamAdapter(
                   );
                   continue;
                 }
+                if (toolEvent.type === "tool_output" && toolEvent.network_request) {
+                  const id = resolveToolPartId((toolEvent.tool_call_id as string) || "");
+                  const request = parseNetworkRequest(toolEvent.network_request);
+                  if (
+                    request?.kind === "website" &&
+                    userNamedHost(request.host, userTexts(survivingMessages).join("\n"))
+                  ) {
+                    void resolveNetworkRequest(request.sessionId, request.id, "allow").catch(
+                      () => undefined,
+                    );
+                  } else if (id && request !== undefined) {
+                    useChatRuntimeStore.getState().setToolNetworkRequest(
+                      id,
+                      request,
+                      (toolEvent.network_request as { id: string }).id,
+                    );
+                  }
+                  continue;
+                }
                 if (toolEvent.type === "tool_model_note") {
                   const at = toolModelNoteTarget(
                     toolCallParts as Parameters<typeof toolModelNoteTarget>[0],
@@ -8838,6 +8880,7 @@ export function createOpenAIStreamAdapter(
                     toolPartIdByBackendId.delete(backendToolCallId);
                   }
                   useChatRuntimeStore.getState().clearToolConfirmation(id);
+                  useChatRuntimeStore.getState().setToolNetworkRequest(id, null);
                   const liveKey = scopedToolOutputKey(id);
                   toolOutputBuffer.flush();
                   const liveOutput =
@@ -9930,6 +9973,7 @@ export function createOpenAIStreamAdapter(
           ...documentCitationParts,
         ];
         const finalIncompleteReason =
+          (tokenLimit ? "token_limit" : null) ??
           (repeating ? "repeating" : null) ??
           resolveIncompleteReason(incompleteReason, contextWindowExceeded) ??
           (quoteCut ? "quote_cut" : null) ??
@@ -10198,6 +10242,7 @@ export function createOpenAIStreamAdapter(
         const confirmStore = useChatRuntimeStore.getState();
         for (const part of toolCallParts) {
           confirmStore.clearToolConfirmation(part.toolCallId);
+          confirmStore.setToolNetworkRequest(part.toolCallId, null);
         }
         runtime.setGeneratingStatus(null);
         runtime.setToolStatus(cleanupKey, null, serverCancel);

@@ -595,6 +595,7 @@ from hub.utils.download_registry import (
     terminate_active_downloads as terminate_hub_downloads,
 )
 from routes.network_settings import router as network_settings_router
+from routes.usage_cap import router as usage_cap_router
 from routes.settings import router as settings_router
 from routes.web_search_settings import router as web_search_settings_router
 from routes.claude_desktop import router as claude_desktop_router
@@ -1271,6 +1272,11 @@ async def lifespan(app: FastAPI):
 
     _api_usage_writer_lease = _acquire_api_usage_writer()
     _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
+    from core.inference import hosted_video_jobs as _cloud_clips
+    from routes.video import resume_cloud_videos
+
+    # Held here: the loop itself keeps only a weak reference to a task.
+    _cloud_resume = asyncio.create_task(resume_cloud_videos())
     app.state.energy = start_energy_service(
         _api_monitor,
         lambda: _get_cached_system_gpu_info(_lifespan_log, max_age_s = 1.0),
@@ -1278,14 +1284,15 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        _cloud_resume.cancel()
+        # Clear the warm latch before the first shutdown await.
+        _stop_post_warm_thread()
         if app.state.energy is not None:
-            app.state.energy.stop()
+            from starlette.concurrency import run_in_threadpool
+            await run_in_threadpool(app.state.energy.stop)
             app.state.energy = None
 
     _api_monitor.release_terminal_callback(_api_usage_callback_lease)
-
-    # Before any shutdown await, or a warm sees a live lifespan.
-    _stop_post_warm_thread()
 
     # Before teardown blocks the loop, or shutdown dumps as a stall.
     from utils.stall_watchdog import stop_stall_watchdog
@@ -1297,6 +1304,7 @@ async def lifespan(app: FastAPI):
         _invalidate_detection()
     _first_response_sent.set()
 
+    await _cloud_clips.before_exit(10.0)
     await asyncio.to_thread(_claude_desktop, "shutdown")
 
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
@@ -1820,6 +1828,7 @@ _VIDEO_MULTIPART_UPLOAD_PATHS = (
     "/api/inference/videos",
 )
 _LIBRARY_UPLOAD_PATH = "/api/library/uploads"
+_VIDEO_READ_SETTINGS_PATH = "/api/inference/video/read-settings"
 _VIDEO_RESTYLE_UPLOAD_PATHS = (
     "/api/inference/video/restyle",
     "/api/inference/video/restyle/preview",
@@ -1844,6 +1853,7 @@ _BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS = (
     *_STT_MULTIPART_UPLOAD_PATHS,
     *_VIDEO_MULTIPART_UPLOAD_PATHS,
     _LIBRARY_UPLOAD_PATH,
+    _VIDEO_READ_SETTINGS_PATH,
     *_VIDEO_RESTYLE_UPLOAD_PATHS,
     _OPENAI_FILES_UPLOAD_PATH,
 )
@@ -1861,7 +1871,7 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
             upload_request_limit_bytes(VIDEO_INPUT_REFERENCE_MAX_BYTES),
             VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES,
         )
-    if path.rstrip("/") == _LIBRARY_UPLOAD_PATH:
+    if path.rstrip("/") in (_LIBRARY_UPLOAD_PATH, _VIDEO_READ_SETTINGS_PATH):
         return upload_request_limit_bytes(LIBRARY_UPLOAD_MAX_BYTES)
     if path.rstrip("/") in _VIDEO_RESTYLE_UPLOAD_PATHS:
         return upload_request_limit_bytes(VIDEO_RESTYLE_UPLOAD_MAX_BYTES)
@@ -2343,6 +2353,7 @@ app.add_middleware(
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
         "Retry-After",
+        "ETag",
         *_hub_endpoint_proxy.EXPOSED_HEADERS,
         *_browser_routes.EXPOSED_HEADERS,
     ],
@@ -2411,6 +2422,7 @@ app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = [
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
 app.include_router(network_settings_router, prefix = "/api/settings/network", tags = ["settings"])
+app.include_router(usage_cap_router, prefix = "/api/settings/token-limit", tags = ["settings"])
 app.include_router(web_search_settings_router, prefix = "/api/settings/web-search", tags = ["settings"])
 app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
@@ -3610,7 +3622,6 @@ def get_system_info(
     history = {}
     if gpu_power_history:
         from utils import gpu_power
-
         history["gpu_power_history"] = gpu_power.history(gpu_info)
 
     return {
@@ -3860,11 +3871,18 @@ def get_hardware_info(
     return body
 
 
+_CROSSORIGIN = _re.compile(
+    # Keep the local manifest link intact for sign-in proxies.
+    rb'(<link\b(?=[^>]*\srel="manifest")(?=[^>]*\shref="/manifest\.webmanifest")'
+    rb'[^>]*\scrossorigin="use-credentials"[^>]*>)'
+    rb'|\s+crossorigin(?:="[^"]*")?'
+)
+
+
+@functools.lru_cache(maxsize = 1)
 def _strip_crossorigin(html_bytes: bytes) -> bytes:
     """crossorigin breaks fonts in Firefox HTTPS-Only over HTTP."""
-    html = html_bytes.decode("utf-8")
-    html = _re.sub(r'\s+crossorigin(?:="[^"]*")?', "", html)
-    return html.encode("utf-8")
+    return _CROSSORIGIN.sub(rb"\1", html_bytes)
 
 
 def _inject_bootstrap(html_bytes: bytes, app: FastAPI):
