@@ -498,3 +498,57 @@ def test_package_history_keeps_unseen_publications_once_and_expires(monkeypatch)
     clock[0] += 11
     history.run()
     assert not history.running and not history.samples
+
+
+@pytest.mark.parametrize("version", [3, 4])
+def test_windows_mapping_reads_exact_published_stamp_and_package_draw(monkeypatch, version):
+    import struct
+
+    clock = 1767225600
+    stamp = clock * 1000 + (123 if version == 4 else 0)
+    raw = (
+        struct.pack("<qdd16xi4x", stamp, 45.34, 81.97, 1)
+        if version == 4
+        else struct.pack("<qdd8x", clock, 45.34, 81.97)
+    )
+    monkeypatch.setattr(system_live, "_read_cpu_map", lambda v, size: raw if v == version else None)
+    monkeypatch.setattr(system_live.time, "time", lambda: clock + 1)
+    assert system_live._lhm_sample(True) == (45.3, 82, clock * 1000 + 1000 - stamp, stamp)
+    monkeypatch.setattr(system_live.time, "time", lambda: clock + 9)
+    assert system_live._lhm_sample(True) is None
+
+
+def test_cpu_reader_retries_one_interleaved_publication_without_reopening(monkeypatch):
+    import ctypes
+    import struct
+    from types import SimpleNamespace
+
+    clock = 1767225600
+    payload = struct.pack("<qdd16xi4x", clock * 1000, 49, 139, 1)
+    data = ctypes.create_string_buffer(struct.pack("<qdd16xi4x", (clock - 2) * 1000, 42, 45, 1))
+    original_read = ctypes.string_at
+    calls = []
+    closed = []
+
+    def read(addr, n):
+        calls.append(n)
+        if len(calls) == 2:
+            data.raw = payload
+        return original_read(addr, n)
+
+    api = SimpleNamespace(
+        OpenFileMappingW = lambda *_: 1,
+        MapViewOfFile = lambda *_: ctypes.addressof(data),
+        UnmapViewOfFile = lambda addr: closed.append("map"),
+        CloseHandle = lambda handle: closed.append("handle"),
+    )
+    monkeypatch.setattr(system_live, "_mapping_api", lambda: api)
+    monkeypatch.setattr(ctypes, "string_at", read)
+    monkeypatch.setattr(system_live.time, "time", lambda: clock + 0.25)
+    assert system_live._lhm_sample(True) == (49, 139, 250, clock * 1000)
+    assert closed == ["map", "handle"] and len(calls) <= 6
+
+
+def test_nonfinite_package_temperature_falls_back_to_valid_core():
+    intel = {"coretemp": [_Temp("Package id 0", float("inf")), _Temp("Core 0", 43.0)]}
+    assert system_live._linux_cpu_temperature(_Sensors(intel)) == 43.0

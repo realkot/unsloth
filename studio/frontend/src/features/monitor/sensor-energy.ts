@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+// Older backends omit the age. Reject expired publications consistently
+// when the server exposes the age of the package measurement.
+export function freshPackage(age: number | null | undefined) {
+  return age == null || (age >= 0 && age <= 8000);
+}
+
 export function clippedWh(a: number, b: number, x: number | null | undefined,
   y: number | null | undefined, start: number, end = b) {
   if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y) ||
@@ -46,7 +52,7 @@ export function translateGpuTrace(history: unknown, offset?: number): [number, n
 // The driver may stop between the last timestamp and the poll. In that case
 // the previous tail plus the next measured endpoint still cover the interval.
 export function gpuInterval(sequence: GpuReading[], from: number, carry?: Point[]) {
-  return gpuHistory(sequence, from) ?? {
+  return gpuHistory(sequence, from, carry) ?? {
     through: sequence[sequence.length - 1].t,
     points: joinPoints(carry, sequence.map(v => ({ at: v.t, watts: v.gpu }))),
   };
@@ -54,7 +60,7 @@ export function gpuInterval(sequence: GpuReading[], from: number, carry?: Point[
 
 // Driver timestamps are translated once in the collector. Only replace a
 // complete interval, including any tail left by the slower CPU clock.
-function gpuHistory(sequence: GpuReading[], from: number) {
+function gpuHistory(sequence: GpuReading[], from: number, carry?: Point[]) {
   const end = sequence[sequence.length - 1];
   const trace = end.gpuTrace;
   if (!Array.isArray(trace) || trace.length < 2 || trace.length > 512 ||
@@ -67,7 +73,22 @@ function gpuHistory(sequence: GpuReading[], from: number) {
     if (!Number.isFinite(at) || !Number.isFinite(watts) || watts < 0 ||
         at <= previous || at > end.t + 500) return null;
     if (at <= from) points.length = 0;
-    else if (!points.length || at - previous > 500) return null;
+    else {
+      if (!points.length) {
+        // The NVML ring may have rolled past the previous boundary.
+        // Preserve the measured prefix and apply the same spacing limit at
+        // the seam as inside the ring. Never bridge a missing sensor.
+        const prefix = carry?.length ? carry : [{ at: sequence[0].t, watts: sequence[0].gpu }];
+        for (const point of prefix) {
+          if (point.at >= at) break;
+          if (point.watts == null) return null;
+          points.push(point);
+        }
+        if (!points.length || points[0].at > from) return null;
+        previous = points[points.length - 1].at;
+      }
+      if (at - previous > 500) return null;
+    }
     previous = at;
     points.push({at, watts});
     if (at >= end.t) break;

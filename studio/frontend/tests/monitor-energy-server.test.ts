@@ -274,4 +274,50 @@ test("the server owns accounting, migration and revisions", async (t) => {
     assert.equal(state().revision,2);
     assert.equal(samples,0);
   });
+  await t.test("unchanged revisions keep the tariff form stable while totals refresh",async()=>{
+    const active=state().plan;
+    const updated=snapshot(2);
+    updated.totals.Today.tokens=900;
+    respond=()=>Response.json(updated);
+    await advance();
+    assert.equal(state().totals?.Today.tokens,900);
+    assert.equal(state().plan,active);
+  });
+  await t.test("a malformed period cannot crash the report or keep a stale live price",async()=>{
+    const raw=snapshot(2);
+    respond=()=>Response.json({...raw,totals:{...raw.totals,Today:{}}});
+    await advance();
+    assert.ok(state().error);
+    assert.equal(state().sample,null);
+    assert.equal(state().rate,null);
+    assert.equal(state().totals?.Today.tokens,900);
+    respond=()=>Response.json(snapshot(2));
+    await advance();
+  });
+  await t.test("lost credentials clear private totals before any subsequent retry",async()=>{
+    for(const status of [401,403]) {
+      respond=()=>new Response("",{status});
+      if(status===401) await advance();
+      else await assert.rejects(removeDays("0000-01-01","9999-12-31",2));
+      assert.equal(state().source,"checking");
+      assert.equal(state().session,"");
+      assert.equal(state().totals,undefined);
+      assert.equal(state().plan.enabled,false);
+      assert.deepEqual(state().history,book());
+      respond=()=>Response.json(snapshot(2));
+      await advance();
+      assert.equal(state().session,"session-123");
+    }
+  });
+  await t.test("clearing site storage from another tab invalidates an in-flight read",async()=>{
+    let reply!:(r:Response)=>void;
+    respond=()=>new Promise<Response>(r=>{reply=r;});
+    await advance();
+    win.dispatchEvent(Object.assign(new Event("storage"),{key:null}));
+    reply(Response.json(snapshot(3)));
+    await wait();
+    assert.equal(state().session,"");
+    assert.equal(state().totals,undefined);
+    assert.equal(timers.size,0);
+  });
 });

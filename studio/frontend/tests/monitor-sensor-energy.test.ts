@@ -2,7 +2,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { gpuInterval, integral, translateGpuTrace } from "../src/features/monitor/sensor-energy.ts";
+import { freshPackage, gpuInterval, integral, translateGpuTrace } from "../src/features/monitor/sensor-energy.ts";
+
+test("package freshness is shared by Live Monitor and the power meter", () => {
+  for (const age of [undefined, null, 0, 8000]) assert.equal(freshPackage(age), true);
+  for (const age of [-1, 8001, Infinity, NaN]) assert.equal(freshPackage(age), false);
+});
 
 test("translate a server clock exactly once and reject invalid GPU readings", () => {
   assert.deepEqual(translateGpuTrace([[200, 300], [400, 0]], -100), [[100, 300], [300, 0]]);
@@ -19,6 +24,26 @@ test("one GPU curve splits exactly at request and window boundaries", () => {
   assert.ok(Math.abs(integral(seg.points, 0, 1000)! * 3600 - 265) < 1e-10);
   assert.ok(Math.abs(integral(seg.points, 125, 875)! * 3600 - 236.25) < 1e-10);
   assert.equal(integral(seg.points, -1, 1000), null);
+});
+
+test("adjacent NVML rings retain a short burst even when the CPU boundary lags", () => {
+  const pulse = (first: number): [number, number][] =>
+    Array.from({length: Math.floor((11200 - first) / 100) + 1}, (_, i) => {
+      const t = first + i * 100;
+      return [t, t >= 4000 && t <= 6000 ? 340 : 40];
+    });
+  for (const from of [2000, 3000]) {
+    const prefix = from === 2000 ? [{ at: 2000, watts: 40 }, { at: 3000, watts: 40 }] : undefined;
+    for (const first of [3200, 3500, 3600]) {
+      const seg = gpuInterval([
+        {t: 3000, gpu: 40}, {t: 11200, gpu: 40, gpuTrace: pulse(first)},
+      ], from, prefix);
+      const measured = integral(seg.points, 4000, 6000)! * 3600;
+      assert.ok(Math.abs(measured - (first <= 3500 ? 680 : 80)) < 1e-8, String(measured));
+      const total = (11200 - from) * 40 / 1000 + (first <= 3500 ? 630 : 0);
+      assert.ok(Math.abs(integral(seg.points, from, 11200)! * 3600 - total) < 1e-8);
+    }
+  }
 });
 
 test("a missing or invalid trace uses both measured endpoints without a partial splice", () => {

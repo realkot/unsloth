@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import functools
+import math
 import os
 import platform
 import re
@@ -222,7 +223,13 @@ def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
         return None
     chips = readers()
     for chip in _LINUX_CPU_CHIPS:
-        entries = [entry for entry in chips.get(chip, []) if entry.current and entry.current > 0]
+        entries = [
+            entry
+            for entry in chips.get(chip, [])
+            if isinstance(entry.current, (int, float))
+            and math.isfinite(entry.current)
+            and entry.current > 0
+        ]
         if not entries:
             continue
         for entry in entries:
@@ -235,6 +242,7 @@ def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
 @functools.cache
 def _mapping_api():
     import ctypes as c
+
     dll = c.WinDLL("kernel32", use_last_error = True)
     for name, result, args in (
         ("OpenFileMappingW", c.c_void_p, [c.c_uint32, c.c_int, c.c_wchar_p]),
@@ -249,6 +257,7 @@ def _mapping_api():
 
 def _read_cpu_map(version: int, size: int) -> Optional[bytes]:
     import ctypes
+
     api = _mapping_api()
     read = 4  # FILE_MAP_READ. Never create a mapping in the consumer.
     handle = api.OpenFileMappingW(read, False, rf"Local\UnslothLhmCpuV{version}")
@@ -259,10 +268,13 @@ def _read_cpu_map(version: int, size: int) -> Optional[bytes]:
         if not addr:
             raise OSError("Unreadable CPU mapping")
         try:
-            stamp = ctypes.string_at(addr, 8)
-            data = ctypes.string_at(addr, size)
-            if stamp == data[:8] == ctypes.string_at(addr, 8):
-                return data
+            # CpuReader clears the stamp, updates the payload, then publishes
+            # the new stamp. Retry once in the same view if a write overlapped.
+            for _ in range(2):
+                stamp = ctypes.string_at(addr, 8)
+                data = ctypes.string_at(addr, size)
+                if stamp != bytes(8) and stamp == data[:8] == ctypes.string_at(addr, 8):
+                    return data
             raise OSError("CPU update in progress")
         finally:
             api.UnmapViewOfFile(addr)
@@ -296,7 +308,7 @@ def _lhm_sample(with_age: bool = False):
 
 
 class _PackageHistory:
-    # Preserve the intermediate two-second V3/V4 publications across UI polls.
+    # Preserve intermediate V3/V4 publications between energy and Monitor samples.
     # Only the existing shared memory mapping is read. No hardware probes here.
     def __init__(self):
         self.lock = threading.Lock()
@@ -318,7 +330,7 @@ class _PackageHistory:
     def snapshot(self, stamp, watts):
         with self.lock:
             self.expires = time.monotonic() + 10
-            # The cached UI snapshot can lag a background read by one publication.
+            # A cached snapshot can lag a background read by one publication.
             if (
                 not self.samples
                 or stamp >= self.samples[-1][0]

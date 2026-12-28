@@ -383,6 +383,26 @@ export function perThousand(s: Sum) {
     ? (s.genCost * 1000) / count
     : null;
 }
+// A request can be visible in the API monitor before its first measured
+// interval. The stored generation still describes the previous group then.
+export function report(previous: Sum, period: string, busy: boolean, pending = false) {
+  const active = period === "Generation" && (busy || pending);
+  const sum: Sum = active && !pending ? empty() : previous;
+  return {
+    sum,
+    genCost: !active && sum.genSeconds && !sum.incomplete ? sum.genCost : null,
+    tokenPrice: active ? null : perThousand(sum),
+  };
+}
+
+export function sensorEnergy(sum: Sum, sensor: "cpu" | "gpu") {
+  const mode = sum.meter?.split("/", 1)[0];
+  // A positive reading proves coverage. At zero, only a fully measured
+  // interval in a mode requiring this sensor distinguishes it from missing.
+  return sum[sensor] > 0 || (sum.seconds > 0 && (mode === sensor || mode === "both"))
+    ? sum[sensor] : null;
+}
+
 // Split at local minute and request boundaries. Concurrent requests share the same watts.
 export function record(
   b: Book,

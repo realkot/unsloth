@@ -10,7 +10,7 @@ test("polling drops late results and never bridges failures or hidden time", asy
   let cleanup: () => void;
   let tick: () => void;
   let now = 1000, rollback = false, delay = 0;
-  let fail = false, setupDelay = 0;
+  let fail = false, setupDelay = 0, age = 0;
   let countersFail = false;
   const doc = Object.assign(new EventTarget(), { hidden: false });
   let requested = false;
@@ -22,7 +22,7 @@ test("polling drops late results and never bridges failures or hidden time", asy
       if (rollback) now -= 3600000;
       requested = opts.powerHistory === true;
       if (fail) throw Error("offline");
-      return { cpu: { sampled_at_ms: setupDelay ? stamp : undefined, temperature_c: 41, power_draw_w: 100 },
+      return { cpu: { sample_age_ms: age, sampled_at_ms: setupDelay ? stamp : undefined, temperature_c: 41, power_draw_w: 100 },
         gpu: {available:true,devices:[{index:0,power_draw_w:40}]},
         gpu_power_history:Array.from({length:10},(_,i)=>[now+60000-3600+400*i,200]) };
     },
@@ -34,10 +34,10 @@ test("polling drops late results and never bridges failures or hidden time", asy
   };
   Object.assign(globalThis, {
     document: doc, fixtures,
-    window: {
+    window: Object.assign(new EventTarget(), {
       setTimeout(fn: () => void, ms: number) { delay = ms; if (ms === 1000) tick = fn; return 1; },
       clearTimeout() {},
-    },
+    }),
   });
   t.mock.method(Date, "now", () => now);
   t.mock.method(performance, "now", () => rollback ? 100000 : now);
@@ -45,6 +45,7 @@ test("polling drops late results and never bridges failures or hidden time", asy
     "@/hooks/use-system", "./window-store", "react"]);
   const source = `
     export const { useEffect, fetchSystemInfo, authFetch, getApiMonitor } = globalThis.fixtures;
+    export const AUTH_SESSION_CLEARED_EVENT="cleared", AUTH_SESSION_STORED_EVENT="stored", AUTH_SESSION_MARK_KEY="account";
     export const useCallback = null, useState = null, retainWindowMs = () => 60000;
     export const useMonitorWindowStore = { getState: () => ({}) };
   `;
@@ -117,6 +118,37 @@ test("polling drops late results and never bridges failures or hidden time", asy
     assert.equal(state().samples.at(-1)?.cpuTime,at);
     cleanup!();
     setupDelay = 0;
+  });
+  await t.test("stale package data cannot enter charts or energy totals", async()=>{
+    cleanup!();
+    age=12000;
+    now+=1000;
+    useLiveMonitorPolling(1000,false);
+    await flush();
+    assert.equal(state().samples.at(-1)?.cpuPowerW,null);
+    assert.equal(state().samples.at(-1)?.cpuTempC,null);
+    assert.equal(state().samples.at(-1)?.gpus[0].powerW,40);
+    age=0;
+    cleanup!();
+  });
+  await t.test("account changes discard both dashboard history and in-flight API responses",async()=>{
+    now+=3000;
+    useLiveMonitorPolling(1000,false);
+    await flush();
+    assert.ok(state().api);
+    tick!();
+    window.dispatchEvent(new Event("cleared"));
+    await flush();
+    assert.equal(state().api,null);
+    assert.equal(state().samples.length,0);
+    now+=3000;
+    tick!();
+    await flush();
+    assert.equal(state().samples.length,1);
+    assert.ok(state().samples[0].breakBefore);
+    cleanup!();
+    window.dispatchEvent(Object.assign(new Event("storage"),{key:"account"}));
+    assert.deepEqual(state(),useLiveMonitorStore.getInitialState());
   });
   await t.test("wall rollback during fetch does not stall the timer",async()=>{
     useLiveMonitorPolling(1000,false);

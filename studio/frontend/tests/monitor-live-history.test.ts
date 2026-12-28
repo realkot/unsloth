@@ -709,6 +709,17 @@ test("dashboard counts a sub-poll GPU pulse once, clips the window and defers th
   assert.equal(windowEnergy(rows,2000).energyTotals["0"], undefined);
 });
 
+test("dashboard keeps GPU peaks across a 200 ms seam in a rolled driver ring", () => {
+  const trace: [number,number][] = Array.from({length:81},(_,i) => {
+    const t = 3200 + 100*i;
+    return [t,t >= 4000 && t <= 6000 ? 340 : 40];
+  });
+  const rows = appendSample([sample(3000,40)],sample(11200,40),60000,trace);
+  const energy = (start:number) => windowEnergy(rows,start).energyTotals["0"] * 3600;
+  assert.ok(Math.abs(energy(4000) - energy(6000) - 680) < 1e-8);
+  assert.ok(Math.abs(energy(3000) - (328 + 630)) < 1e-8);
+});
+
 test("dashboard never assigns a trace across a pause, failed poll or changed GPU", () => {
   const trace: [number,number][] = [[0,400],[500,400],[1000,400]];
   const a = sample(0,40);

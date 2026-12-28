@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { freshPackage } from "@/features/monitor/sensor-energy";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { EnergyCard } from "@/features/monitor/electricity-ui";
 import { LazyImportBoundary } from "@/components/lazy-import-boundary";
@@ -474,14 +475,15 @@ function FloatingMonitorPanel({
     (state) => state.detailMetrics,
   );
   const detailMetrics = selectedDetailMetrics(storedDetailMetrics);
+  const packageReady = ramKnown && showDetails && !stale && freshPackage(systemInfo.cpu?.sample_age_ms);
   const packageW = cpuPower(
     systemInfo.cpu?.power_draw_w,
-    ramKnown && showDetails && !stale,
+    packageReady,
     detailMetrics,
   );
   const cpuTemp = cpuTemperature(
     systemInfo.cpu?.temperature_c,
-    ramKnown && showDetails && !stale,
+    packageReady,
     detailMetrics,
   );
   const cpuPercent = ramKnown

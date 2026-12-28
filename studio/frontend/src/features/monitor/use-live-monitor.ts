@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { sensorClock, sensorOffset, syncClock, translateGpuTrace } from "./sensor-energy";
-import { authFetch } from "@/features/auth";
+import { freshPackage, sensorClock, sensorOffset, syncClock, translateGpuTrace } from "./sensor-energy";
+import {
+  authFetch,
+  AUTH_SESSION_CLEARED_EVENT,
+  AUTH_SESSION_MARK_KEY,
+  AUTH_SESSION_STORED_EVENT,
+} from "@/features/auth";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
 import {
@@ -40,6 +45,21 @@ export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
   api: null,
   failures: 0,
 }));
+
+// The store outlives the page. A late poll must not put a previous account's
+// request history back after logout, including a change made in another tab.
+let accountGeneration = 0;
+function resetAccount() {
+  accountGeneration++;
+  useLiveMonitorStore.setState(useLiveMonitorStore.getInitialState(), true);
+}
+if (typeof window !== "undefined") {
+  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, resetAccount);
+  window.addEventListener(AUTH_SESSION_STORED_EVENT, resetAccount);
+  window.addEventListener("storage", (event) => {
+    if (event.key === AUTH_SESSION_MARK_KEY || event.key === null) resetAccount();
+  });
+}
 
 export function displayedGpu(
   system: SystemInfoResponse | null,
@@ -140,8 +160,9 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const memory = system?.memory;
     // Keep the sensor clock anchored across replies. Network jitter must not
     // change the duration between two hardware readings.
-    const stamp = system?.cpu?.sampled_at_ms;
     const age = system?.cpu?.sample_age_ms ?? 0;
+    const fresh = freshPackage(age);
+    const stamp = fresh ? system?.cpu?.sampled_at_ms : undefined;
     const wallJump = previous?.mono != null &&
       (measured <= previous.t || Math.abs(measured - previous.t - (mono - previous.mono)) > 1000);
     const reset = !previous || measured - previous.t > 15000 || !system || wallJump;
@@ -151,7 +172,7 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const sync = observation ?? prior;
     const gpuOffset = sync?.offset;
     const offset = sensorOffset(sync) ?? (reset || jump ? undefined : previous?.cpuOffset);
-    const clock = sensorClock(measured, stamp, age, offset);
+    const clock = sensorClock(measured, stamp, fresh ? age : 0, offset);
     const sample: MonitorSample = {
       gpuOffset, mono, sync,
       cpuTrace: stamp != null ? system?.cpu?.power_history : undefined,
@@ -160,8 +181,8 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
       cpuOffset: clock.offset,
       cpu: system ? finite(system.cpu?.usage_percent) : null,
       breakBefore: reset || jump,
-      cpuPowerW: finite(system?.cpu?.power_draw_w),
-      cpuTempC: finite(system?.cpu?.temperature_c === undefined
+      cpuPowerW: fresh ? finite(system?.cpu?.power_draw_w) : null,
+      cpuTempC: !fresh ? null : finite(system?.cpu?.temperature_c === undefined
         ? counters?.cpu.temperature_c : system.cpu.temperature_c),
       ramUsedGb:
         memory && memory.total_gb > 0
@@ -213,7 +234,9 @@ export function useLiveMonitorPolling(
       inFlight = true;
       const started = performance.now();
       const token = generation;
-      const active = () => !cancelled && !document.hidden && token === generation;
+      const account = accountGeneration;
+      const active = () => !cancelled && !document.hidden &&
+        token === generation && account === accountGeneration;
       void poll(intervalMs, active, continuous).finally(() => {
         continuous = active();
         inFlight = false;
