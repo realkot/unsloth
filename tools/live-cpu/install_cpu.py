@@ -107,6 +107,8 @@ def known_power_backend(release, name, data):
             "utils/energy_service.py": "3bec4ff3c09faff8888a1b7dad529718d49e6b8715b181f9e4bb1dab812c567b",
         }
         return hashlib.sha256(norm(data)).hexdigest() in (
+            # Exact service shipped with the diagnostics update (6c8d2ff31).
+            {"utils/energy_service.py": "623d8d21ca66bf8580a4266cca2506862db1b26bf02c7dc36e0ad02bff3e53ba"}.get(name),
             before_diagnostics.get(name),
             previous.get(name), settled.get(name), desktop_27686.get(name), before_archives.get(name),
         )

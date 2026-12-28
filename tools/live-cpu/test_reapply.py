@@ -217,6 +217,19 @@ class Reapply(unittest.TestCase):
                 self.assertFalse(accepted("0.1.942-beta", "other.py", data))
                 self.assertFalse(accepted("0.1.943-beta", name, data))
 
+    def test_942_interpolation_upgrade_checks_version_module_and_contents(self):
+        name = "utils/energy_service.py"
+        data = subprocess.check_output(
+            ["git", "show", f"6c8d2ff31dd97941d0c0ab59f51250f13a37eaa4:studio/backend/{name}"],
+            cwd=Path(__file__).resolve().parents[2],
+        )
+        accepted = install_cpu.known_power_backend
+        self.assertTrue(accepted("0.1.942-beta", name, data))
+        self.assertTrue(accepted("0.1.942-beta", name, install_cpu.norm(data).replace(b"\n", b"\r\n")))
+        self.assertFalse(accepted("0.1.942-beta", name, data+b"# changed"))
+        self.assertFalse(accepted("0.1.942-beta", "other.py", data))
+        self.assertFalse(accepted("0.1.943-beta", name, data))
+
     def test_942_replacement_matches_only_the_reviewed_module(self):
         import subprocess
 
