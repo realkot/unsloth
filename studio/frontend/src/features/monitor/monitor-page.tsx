@@ -424,7 +424,7 @@ function ModelCard({
             ariaLabel="Generation tokens per second over time"
             className="h-36 w-full rounded-lg @max-5xl/monitor:h-16"
             times={samples.map((sample) => sample.t)}
-      breaks={samples.map((sample) => !!sample.breakBefore)}
+            breaks={samples.map((sample) => !!sample.breakBefore)}
             series={[
               { label: "Generation", color: COLORS.primary, values: decode },
             ]}

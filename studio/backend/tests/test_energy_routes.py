@@ -142,3 +142,43 @@ def test_bulk_import_does_not_parse_json_on_the_event_loop(api, monkeypatch):
     data = dict(history = new_book(), plan = PLAN, timezone = "UTC", extra = "x" * 100000)
     assert c.post("import", json = data).status_code == 200
     assert parsed == ["worker"]
+
+
+def test_service_lifecycle_releases_the_writer_and_preserves_settings(tmp_path, monkeypatch):
+    import asyncio
+    from routes.energy import start_service
+    from utils import paths
+
+    monkeypatch.setattr(paths, "studio_root", lambda: tmp_path)
+    scope = ("id1", "owner")
+
+    samples = []
+
+    def read_gpu():
+        samples.append(True)
+        return {}, None
+
+    async def run():
+        first = start_service(None, read_gpu)
+        assert first is not None
+        try:
+            first.configure(scope, PLAN, "UTC", 0)
+            duplicate = start_service(None, read_gpu)
+            if duplicate is not None:
+                duplicate.stop()
+            assert duplicate is None
+        finally:
+            await asyncio.to_thread(first.stop)
+        assert not first.thread.is_alive()
+
+        restarted = start_service(None, read_gpu)
+        assert restarted is not None
+        try:
+            assert restarted.view(scope)["plan"] == PLAN
+            assert restarted.session != first.session
+        finally:
+            await asyncio.to_thread(restarted.stop)
+        assert not restarted.thread.is_alive()
+
+    asyncio.run(run())
+    assert samples == []

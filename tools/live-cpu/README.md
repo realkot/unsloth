@@ -1,6 +1,6 @@
 # Native CPU temperature and package power for Unsloth Studio Desktop on Windows
 
-Base release v0.1.939-beta. Use the normal Unsloth shortcut. Enable Live monitor details, Temperature and Power. The reader must be rebuilt from the V4 source when upgrading from the temperature-only version. The CPU and GPU rows share the temperature unit, bar and thresholds. These colors are display hints, not hardware thermal limits.
+The release-specific patch for Desktop v0.1.942-beta includes server accounting. The upstream proposal reads an existing mapping and never launches a privileged process. Automatic reader startup belongs to this local Desktop fork only. Use the normal Unsloth shortcut. Enable Live monitor details, Temperature and Power. The reader must be rebuilt from the V4 source when upgrading from the temperature-only version. The CPU and GPU rows share the temperature unit, bar and thresholds. These colors are display hints, not hardware thermal limits.
 
 The optional reader uses LibreHardwareMonitor 0.9.6 (MPL-2.0) with CPU sensors only. It samples all CPU packages every two seconds and exits within about 90 seconds of leaving Desktop. Windows may request UAC for CpuReader.exe. Check the path before allowing it. Declining leaves Desktop usable without a CPU reading. No service, scheduled task or HTTP endpoint is added.
 
