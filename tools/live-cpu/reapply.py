@@ -19,8 +19,9 @@ from install_cpu import (
 
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
 # Each pair describes an upstream tree and its corresponding Desktop changes.
-SERVER_BASE = "v0.1.942-beta"
-SERVER_SOURCE = "dd08d34b5b4569629975670018200f81fe689539"
+SERVER_942 = ("v0.1.942-beta", "dd08d34b5b4569629975670018200f81fe689539")
+SERVER_BASE = "v0.1.943-beta"
+SERVER_SOURCE = "0afd70f55f27eccaed8fc6fccca3bbfe58d982f9"
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
 POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"
@@ -34,6 +35,8 @@ PANEL_SOURCE = "6b793363b764a46de3e405720e109444cd4993f5"
 
 def patch_for_source(src, tag):
     """Use the monitor structure of the release, including a cached checkout."""
+    if tag == SERVER_942[0]:
+        return release_patch(*SERVER_942)
     if server_release(tag):
         return release_patch(SERVER_BASE, SERVER_SOURCE)
     page = src / "studio/frontend/src/features/monitor/monitor-page.tsx"

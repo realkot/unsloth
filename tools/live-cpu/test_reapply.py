@@ -377,6 +377,17 @@ class Reapply(unittest.TestCase):
             self.assertIn(b"+patch", patch_data)
             self.assertNotIn(b"unrelated", patch_data)
 
+    def test_server_patches_follow_the_installed_release(self):
+        import reapply
+
+        with patch.object(reapply, "release_patch", return_value=b"server") as diff:
+            root = Path(__file__).parent
+            self.assertEqual(reapply.patch_for_source(root, "v0.1.942-beta"), b"server")
+            diff.assert_called_with("v0.1.942-beta", reapply.SERVER_942[1])
+            self.assertEqual(reapply.patch_for_source(root, "v0.1.943-beta"), b"server")
+            diff.assert_called_with("v0.1.943-beta", reapply.SERVER_SOURCE)
+            self.assertNotEqual(reapply.SERVER_SOURCE, reapply.SERVER_942[1])
+
     def test_patch_tracks_the_monitor_layout_in_the_target_release(self):
         import reapply
         from unittest.mock import patch
