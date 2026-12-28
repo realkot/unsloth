@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const pl = {
   electricity: {
+    personal: "Twój szacunek obejmuje cały komputer według Twoich stawek.",
+    ownerOnly: "Licznikiem energii zarządza właściciel serwera. Widzisz tu tylko swoje wcześniejsze odczyty.",
+    host: "Aktywność użytkowników",
+    hostHint: "Wspólny czas jednoczesnych żądań tego samego użytkownika jest liczony tylko raz.",
+    activeTime: "Czas aktywnych żądań",
+    activityGap: "Brakuje części danych o żądaniach. Sumy mogą być niepełne.",
+    activityEmpty: "Nie zarejestrowano żądań.",
+    retired: "Usunięci użytkownicy",
+    archives: "Archiwum kosztów",
+    archiveNotice: "Po zapisaniu poprzednie sumy trafią do archiwum w oryginalnej walucie. Zaktualizuj ceny dla nowej waluty.",
+    archiveKeep: "Usuwanie dotyczy tylko bieżącego okresu. Archiwa zostaną zachowane.",
     serverTrack: "Mierz zużycie energii, gdy działa serwer Studio",
     serverHint: "Serwer zapisuje pomiary co około 3 s, nawet przy zamkniętych kartach. Koszt generowania wymaga dziennika API Monitor. Jeśli moc CPU jest niedostępna, wybierz GPU.",
     serverSchedule: "Harmonogram dobowy",

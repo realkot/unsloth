@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const fr = {
   electricity: {
+    personal: "Votre estimation couvre toute la machine à vos tarifs.",
+    ownerOnly: "Le propriétaire du serveur gère le compteur électrique. Seuls vos anciens relevés sont affichés.",
+    host: "Activité par utilisateur",
+    hostHint: "Si des requêtes d’un même utilisateur se chevauchent, la durée commune compte une seule fois.",
+    activeTime: "Durée des requêtes actives",
+    activityGap: "Il manque des données sur les requêtes. Les totaux peuvent être incomplets.",
+    activityEmpty: "Aucune requête enregistrée.",
+    retired: "Utilisateurs supprimés",
+    archives: "Archives des coûts",
+    archiveNotice: "L’enregistrement archive les totaux précédents dans leur devise d’origine. Mettez les prix à jour pour la nouvelle devise.",
+    archiveKeep: "La suppression concerne uniquement la période en cours. Les archives sont conservées.",
     serverTrack: "Suivre l’énergie tant que le serveur Studio fonctionne",
     serverHint: "Le serveur enregistre les mesures toutes les 3 s environ, même si les onglets sont fermés. Le coût de génération nécessite le journal API Monitor. Choisissez GPU si la puissance du CPU est indisponible.",
     serverSchedule: "Programme quotidien",

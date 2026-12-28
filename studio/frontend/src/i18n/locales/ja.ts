@@ -7,6 +7,17 @@ import type { en } from "./en.ts";
 
 export const ja = {
   electricity: {
+    personal: "個人の見積もりはご自身の料金でマシン全体を対象とします。",
+    ownerOnly: "電力計はサーバー所有者が管理します。ここにはご自身の過去の測定値のみが表示されます。",
+    host: "ユーザー別のアクティビティ",
+    hostHint: "同じユーザーの複数のリクエストが重なった時間は一度だけ集計します。",
+    activeTime: "リクエストの稼働時間",
+    activityGap: "一部のリクエストデータがないため、合計が不完全な場合があります。",
+    activityEmpty: "リクエストの記録はありません。",
+    retired: "削除済みユーザー",
+    archives: "費用アーカイブ",
+    archiveNotice: "保存すると、以前の合計は元の通貨でアーカイブされます。新しい通貨に合わせて料金を更新してください。",
+    archiveKeep: "現在の期間のデータのみ削除します。アーカイブは保持されます。",
     serverTrack: "Studio サーバーの稼働中に消費電力量を記録",
     serverHint: "タブをすべて閉じても、サーバーは約 3 秒ごとに測定値を保存します。生成コストには API Monitor のログが必要です。CPU 電力が取得できない場合は GPU を選んでください。",
     serverSchedule: "1 日のスケジュール",

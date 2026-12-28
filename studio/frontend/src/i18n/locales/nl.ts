@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const nl = {
   electricity: {
+    personal: "Uw schatting omvat de hele computer tegen uw tarieven.",
+    ownerOnly: "De servereigenaar beheert de elektriciteitsmeter. U ziet alleen uw eerdere meetgegevens.",
+    host: "Gebruikersactiviteit",
+    hostHint: "Bij gelijktijdige verzoeken van dezelfde gebruiker telt de overlappende tijd maar één keer.",
+    activeTime: "Actieve verzoektijd",
+    activityGap: "Er ontbreken verzoekgegevens. De totalen kunnen onvolledig zijn.",
+    activityEmpty: "Geen verzoeken geregistreerd.",
+    retired: "Verwijderde gebruikers",
+    archives: "Kostenarchief",
+    archiveNotice: "Bij het opslaan worden eerdere totalen in de oorspronkelijke valuta gearchiveerd. Pas de prijzen aan de nieuwe valuta aan.",
+    archiveKeep: "Alleen gegevens uit de huidige periode worden verwijderd. Archieven blijven behouden.",
     serverTrack: "Energie meten zolang de Studio-server actief is",
     serverHint: "De server bewaart metingen ongeveer elke 3 s, ook als alle tabbladen gesloten zijn. Generatiekosten vereisen logboeken in API Monitor. Kies GPU als het CPU-vermogen ontbreekt.",
     serverSchedule: "Dagschema",

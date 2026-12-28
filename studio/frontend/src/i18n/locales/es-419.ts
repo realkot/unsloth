@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const es419 = {
   electricity: {
+    personal: "Tu estimación incluye todo el equipo con tus tarifas.",
+    ownerOnly: "El propietario del servidor administra el medidor de electricidad. Solo se muestran tus lecturas anteriores.",
+    host: "Actividad por usuario",
+    hostHint: "Si coinciden varias solicitudes de un usuario, el tiempo en común se cuenta una sola vez.",
+    activeTime: "Tiempo de solicitudes activas",
+    activityGap: "Faltan datos de algunas solicitudes. Los totales pueden estar incompletos.",
+    activityEmpty: "No hay solicitudes registradas.",
+    retired: "Usuarios eliminados",
+    archives: "Historial de costos",
+    archiveNotice: "Al guardar, los totales anteriores se archivarán en su moneda original. Actualiza los precios para la nueva moneda.",
+    archiveKeep: "Solo se eliminan los datos del período actual. Se conservan los archivos.",
     serverTrack: "Medir energía mientras el servidor de Studio esté activo",
     serverHint: "El servidor guarda las mediciones cada 3 s aproximadamente, incluso con las pestañas cerradas. El costo de generación requiere el registro de API Monitor. Elige GPU si la potencia de la CPU no está disponible.",
     serverSchedule: "Horario diario",

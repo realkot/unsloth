@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const de = {
   electricity: {
+    personal: "Ihre Schätzung umfasst den gesamten Rechner zu Ihren Tarifen.",
+    ownerOnly: "Der Serverinhaber verwaltet den Stromzähler. Hier sehen Sie nur Ihre früheren Messwerte.",
+    host: "Nutzeraktivität",
+    hostHint: "Bei gleichzeitigen Anfragen derselben Person zählt die gemeinsame Zeit nur einmal.",
+    activeTime: "Aktive Anfragezeit",
+    activityGap: "Einige Anfragedaten fehlen. Die Summen können unvollständig sein.",
+    activityEmpty: "Keine Anfragen erfasst.",
+    retired: "Gelöschte Nutzer",
+    archives: "Kostenarchiv",
+    archiveNotice: "Beim Speichern werden die bisherigen Summen in der ursprünglichen Währung archiviert. Passen Sie die Preise an die neue Währung an.",
+    archiveKeep: "Gelöscht werden nur Daten des aktuellen Zeitraums. Archive bleiben erhalten.",
     serverTrack: "Energie erfassen, solange der Studio-Server läuft",
     serverHint: "Der Server speichert Messwerte etwa alle 3 s, auch bei geschlossenen Tabs. Generierungskosten erfordern das API-Monitor-Protokoll. Ohne CPU-Werte GPU wählen.",
     serverSchedule: "Tagesplan",

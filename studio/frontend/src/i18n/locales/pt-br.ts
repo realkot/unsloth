@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const ptBR = {
   electricity: {
+    personal: "Sua estimativa considera todo o equipamento com as suas tarifas.",
+    ownerOnly: "O proprietário do servidor gerencia o medidor de energia. Apenas suas leituras anteriores são exibidas.",
+    host: "Atividade por usuário",
+    hostHint: "O tempo de sobreposição de solicitações do mesmo usuário é contado uma única vez.",
+    activeTime: "Tempo de solicitações ativas",
+    activityGap: "Faltam alguns dados das solicitações. Os totais podem estar incompletos.",
+    activityEmpty: "Nenhuma solicitação registrada.",
+    retired: "Usuários excluídos",
+    archives: "Arquivo de custos",
+    archiveNotice: "Ao salvar, os totais anteriores serão arquivados na moeda original. Atualize os preços para a nova moeda.",
+    archiveKeep: "A exclusão afeta apenas o período atual. Os arquivos serão mantidos.",
     serverTrack: "Medir energia enquanto o servidor do Studio estiver ativo",
     serverHint: "O servidor salva as leituras a cada 3 s aproximadamente, mesmo com as abas fechadas. O custo de geração requer o registro do API Monitor. Escolha GPU se a potência da CPU não estiver disponível.",
     serverSchedule: "Programação diária",

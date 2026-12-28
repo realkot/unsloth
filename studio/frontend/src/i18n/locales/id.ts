@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const id = {
   electricity: {
+    personal: "Perkiraan Anda mencakup seluruh perangkat dengan tarif Anda.",
+    ownerOnly: "Pemilik server mengelola meteran listrik. Hanya hasil pengukuran Anda sebelumnya yang ditampilkan.",
+    host: "Aktivitas pengguna",
+    hostHint: "Waktu yang tumpang tindih untuk permintaan dari pengguna yang sama hanya dihitung sekali.",
+    activeTime: "Waktu permintaan aktif",
+    activityGap: "Sebagian data permintaan tidak tersedia. Total mungkin tidak lengkap.",
+    activityEmpty: "Belum ada permintaan yang tercatat.",
+    retired: "Pengguna yang dihapus",
+    archives: "Arsip biaya",
+    archiveNotice: "Saat disimpan, total sebelumnya diarsipkan dalam mata uang asal. Perbarui harga untuk mata uang baru.",
+    archiveKeep: "Penghapusan hanya berlaku untuk periode ini. Arsip tetap disimpan.",
     serverTrack: "Ukur energi selama server Studio berjalan",
     serverHint: "Server menyimpan pengukuran setiap sekitar 3 detik, bahkan saat semua tab ditutup. Biaya pembuatan memerlukan log API Monitor. Pilih GPU jika daya CPU tidak tersedia.",
     serverSchedule: "Jadwal harian",

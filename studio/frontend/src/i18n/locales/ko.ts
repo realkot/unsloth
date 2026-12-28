@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const ko = {
   electricity: {
+    personal: "개인 예상 비용은 내 요금으로 장비 전체를 계산합니다.",
+    ownerOnly: "서버 소유자가 전력량계를 관리합니다. 여기에는 내 이전 측정값만 표시됩니다.",
+    host: "사용자별 활동",
+    hostHint: "같은 사용자의 여러 요청이 겹치는 시간은 한 번만 계산합니다.",
+    activeTime: "요청 활성 시간",
+    activityGap: "일부 요청 데이터가 누락되어 합계가 불완전할 수 있습니다.",
+    activityEmpty: "기록된 요청이 없습니다.",
+    retired: "삭제된 사용자",
+    archives: "비용 보관함",
+    archiveNotice: "저장하면 이전 합계가 원래 통화로 보관됩니다. 새 통화에 맞게 요금을 업데이트하세요.",
+    archiveKeep: "현재 기간의 데이터만 삭제합니다. 보관된 데이터는 유지됩니다.",
     serverTrack: "Studio 서버가 실행되는 동안 에너지 사용량 측정",
     serverHint: "탭을 모두 닫아도 서버에서 약 3초마다 측정값을 저장합니다. 생성 비용을 계산하려면 API Monitor 로그가 필요합니다. CPU 전력 정보가 없으면 GPU를 선택하세요.",
     serverSchedule: "일일 일정",

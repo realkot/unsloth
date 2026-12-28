@@ -3,6 +3,17 @@
 
 export const en = {
   electricity: {
+    personal: "Your estimate covers the entire host at your rates.",
+    ownerOnly: "The server owner manages the electricity meter. Only your past readings are shown.",
+    host: "User activity",
+    hostHint: "Overlapping requests from the same user count once toward active time.",
+    activeTime: "Active request time",
+    activityGap: "Some request data is missing. Totals may be incomplete.",
+    activityEmpty: "No requests recorded.",
+    retired: "Deleted users",
+    archives: "Archived costs",
+    archiveNotice: "Saving will archive the previous totals in their original currency. Update prices for the new currency.",
+    archiveKeep: "Deletion applies only to the current period. Archives are kept.",
     serverTrack: "Track energy while the Studio server is running",
     serverHint: "The server saves readings about every 3 seconds, even with no tabs open. Generation costs require API Monitor logging. Choose GPU if CPU power is unavailable.",
     serverSchedule: "Daily schedule",

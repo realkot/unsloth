@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const vi = {
   electricity: {
+    personal: "Ước tính của bạn áp dụng cho toàn bộ máy theo biểu giá của bạn.",
+    ownerOnly: "Chủ sở hữu máy chủ quản lý công tơ điện. Tại đây chỉ hiển thị các chỉ số trước đây của bạn.",
+    host: "Hoạt động theo người dùng",
+    hostHint: "Thời gian trùng nhau giữa các yêu cầu của cùng một người dùng chỉ được tính một lần.",
+    activeTime: "Thời gian yêu cầu hoạt động",
+    activityGap: "Thiếu một số dữ liệu yêu cầu. Tổng số liệu có thể chưa đầy đủ.",
+    activityEmpty: "Chưa ghi nhận yêu cầu nào.",
+    retired: "Người dùng đã xóa",
+    archives: "Lưu trữ chi phí",
+    archiveNotice: "Khi lưu, các tổng cũ sẽ được lưu trữ bằng đơn vị tiền tệ ban đầu. Hãy cập nhật giá theo đơn vị tiền tệ mới.",
+    archiveKeep: "Chỉ xóa dữ liệu của kỳ hiện tại. Các bản lưu trữ vẫn được giữ lại.",
     serverTrack: "Theo dõi điện năng khi máy chủ Studio hoạt động",
     serverHint: "Máy chủ lưu số đo khoảng 3 giây một lần, ngay cả khi đã đóng mọi thẻ. Cần bật nhật ký API Monitor để tính chi phí tạo. Chọn GPU nếu không có công suất CPU.",
     serverSchedule: "Lịch hằng ngày",

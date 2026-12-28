@@ -6,6 +6,17 @@ import type { en } from "./en.ts";
 
 export const cs = {
   electricity: {
+    personal: "Váš odhad zahrnuje celý počítač podle vašich sazeb.",
+    ownerOnly: "Elektroměr spravuje vlastník serveru. Zobrazují se jen vaše dřívější údaje.",
+    host: "Aktivita uživatelů",
+    hostHint: "Doba souběžných požadavků stejného uživatele se započítává jen jednou.",
+    activeTime: "Doba aktivních požadavků",
+    activityGap: "Některé údaje o požadavcích chybí. Součty mohou být neúplné.",
+    activityEmpty: "Žádné zaznamenané požadavky.",
+    retired: "Odstranění uživatelé",
+    archives: "Archiv nákladů",
+    archiveNotice: "Po uložení se dosavadní součty archivují v původní měně. Upravte ceny pro novou měnu.",
+    archiveKeep: "Odstranění se týká jen aktuálního období. Archivy zůstanou zachovány.",
     serverTrack: "Měřit spotřebu energie, dokud běží server Studio",
     serverHint: "Server ukládá měření přibližně každé 3 s i při zavřených kartách. Cena generování vyžaduje protokol API Monitor. Pokud není dostupný příkon CPU, vyberte GPU.",
     serverSchedule: "Denní rozvrh",

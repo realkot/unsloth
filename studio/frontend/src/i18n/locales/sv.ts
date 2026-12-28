@@ -3,6 +3,17 @@
 
 export const sv = {
   electricity: {
+    personal: "Din uppskattning gäller hela datorn till dina priser.",
+    ownerOnly: "Serverägaren hanterar elmätaren. Här visas bara dina tidigare mätvärden.",
+    host: "Användaraktivitet",
+    hostHint: "Överlappande tid för samma användares förfrågningar räknas bara en gång.",
+    activeTime: "Aktiv tid för förfrågningar",
+    activityGap: "Vissa uppgifter om förfrågningar saknas. Summorna kan vara ofullständiga.",
+    activityEmpty: "Inga förfrågningar registrerade.",
+    retired: "Borttagna användare",
+    archives: "Kostnadsarkiv",
+    archiveNotice: "När du sparar arkiveras tidigare summor i den ursprungliga valutan. Uppdatera priserna för den nya valutan.",
+    archiveKeep: "Bara den aktuella perioden påverkas av borttagningen. Arkiven sparas.",
     serverTrack: "Mät energin medan Studio-servern körs",
     serverHint: "Servern sparar mätningar ungefär var tredje sekund, även när alla flikar är stängda. Kostnaden för generering kräver loggning i API Monitor. Välj GPU om CPU-effekten saknas.",
     serverSchedule: "Dagligt schema",
