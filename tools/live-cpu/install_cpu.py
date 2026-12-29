@@ -87,8 +87,16 @@ def known_power_backend(release, name, data):
             "utils/energy_store.py": "793ec56c10a84f2d835b2216c6e5f687272fa8407b4dc76e785ce2a094ff494d",
             "utils/energy_usage.py": "c5eb87ed00f00c53dd83a1500a61dd9ea7647d39048bc7d728fa817d10d5f4f3",
         }
+        recovery = {
+            "core/inference/api_monitor.py": "4f5e8cbc837f694a34cec9db1f141764a657b42d362f53527c42e521de91dfb1",
+            "routes/energy.py": "e7e3a19ea8ff94af921670442047b08f856a2e97c89aefbc3d0fb4833729ab7e",
+            "utils/energy_math.py": "75aaffd3473be622d9b8221d27f5836a7e1e0279d00e5eb470cc89c14b7fe4ba",
+            "utils/energy_service.py": "362bcd4865d0e386ffefcfbb92a59eef88d260c7de98d5efef276b440c604fdb",
+            "utils/energy_store.py": "faa44fb547c6f46d0faf169d6548b3ae78579d4664cab2bb0ba9c3c98830c112",
+            "utils/energy_usage.py": "56c11148429d1f17d8a54e216bee647fac0b97dbdfa9f4a6c4502de0ef44fb43",
+        }
         digest = hashlib.sha256(norm(data)).hexdigest()
-        return digest in (coverage.get(name), previous.get(name))
+        return digest in (coverage.get(name), previous.get(name), recovery.get(name))
     if release == "0.1.942-beta":
         # Accept only reviewed 942 modules at their original paths.
         previous = {
