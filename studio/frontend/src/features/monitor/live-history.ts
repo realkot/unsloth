@@ -4,8 +4,13 @@
 // Must run under node --test, which cannot resolve the "@/" alias.
 
 import { RETAIN_MS } from "./monitor-windows.ts";
-import { clippedWh, gpuInterval, integral, packagePoints, tail, type ClockSync, type Point } from "./sensor-energy.ts";
-import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
+import { clippedWh, gpuInterval, integral, packagePoints, type ClockSync, type Point } from "./sensor-energy.ts";
+import type {
+  ApiMonitorEntry,
+  ApiMonitorModel,
+  ApiMonitorQueue,
+  ApiMonitorResponse,
+} from "../chat/types/api.ts";
 
 export interface LiveCounters {
   sampled_at: number;
@@ -75,6 +80,8 @@ interface GpuEnergy {
 export interface MonitorSample {
   gpuEnergy?: GpuEnergy;
   gpuOffset?: number;
+  gpuTime?: number;
+  gpuStamp?: number | null;
   sync?: ClockSync;
   mono?: number;
   cpuTrace?: [number, number][];
@@ -184,14 +191,17 @@ function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number]
   if (!x || !y || x.key !== y.key || x.powerW == null || y.powerW == null ||
       !Number.isFinite(x.powerW) || !Number.isFinite(y.powerW) || x.powerW < 0 || y.powerW < 0) return null;
   const prev = a.gpuEnergy;
-  const pending = prev && prev.through < a.t ? prev : undefined;
-  if (!trace && !pending) return null;
-  const from = pending?.through ?? a.t;
+  // Only cards that actually supplied a ring need a driver fallback.
+  if (!trace && !prev) return null;
+  const from = prev?.through ?? (a.gpuTime ?? a.t);
+  const carry = prev ? unpack(prev.points, from) : undefined;
   const { points, through } = gpuInterval([
-    { t: a.t, gpu: x.powerW },
-    { t: b.t, gpu: y.powerW, gpuTrace: trace },
-  ], from, pending && tail(unpack(pending.points, from), from));
-  const wh = integral(points, from, through);
+    { t: a.t, gpu: x.powerW, sampledAt: a.gpuTime },
+    { t: b.t, gpu: y.powerW, sampledAt: b.gpuTime, gpuTrace: trace },
+  ], from, carry, true);
+  // A repeated endpoint cannot close an unsettled NVML tail. Keep just
+  // the knots bracketing the cut until a real measurement arrives.
+  const wh = through === from ? 0 : integral(points, from, through);
   if (wh == null) return null;
   const packed = new Float64Array(points.length * 2);
   let estimatedUntil: number | undefined;
@@ -453,6 +463,34 @@ export function throughputAt(
   return { decode, prefill };
 }
 
+export function monitorModels(
+  response: ApiMonitorResponse | null,
+): ApiMonitorModel[] {
+  if (!response) {
+    return [];
+  }
+  const { active_model: model, context_length, queue } = response;
+  return [
+    ...(model ? [{ model, context_length, queue }] : []),
+    ...(response.additional_models ?? []),
+  ];
+}
+
+export function totalQueue(
+  models: readonly ApiMonitorModel[],
+): ApiMonitorQueue | null {
+  const queues = models.flatMap(({ queue }) => (queue ? [queue] : []));
+  if (queues.length === 0) {
+    return null;
+  }
+  return queues.reduce((sum, queue) => ({
+    capacity: sum.capacity + queue.capacity,
+    active: sum.active + queue.active,
+    queued: sum.queued + queue.queued,
+    free: sum.free + queue.free,
+  }));
+}
+
 export type ModelPhase =
   | { kind: "offline" }
   | { kind: "ready" }
@@ -545,18 +583,25 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   ) {
     return { kind: "busy" };
   }
-  return response.active_model ? { kind: "ready" } : { kind: "offline" };
+  return monitorModels(response).length > 0
+    ? { kind: "ready" }
+    : { kind: "offline" };
 }
 
 export interface ModelNow {
   name: string;
   phase: ModelPhase;
   lastRate: number | null;
+  others: string[];
 }
 
 // The loaded model may add its quant (":Q4_K_M"); requests do not.
 function withoutQuant(model: string): string {
   return model.replace(/:[^/\\:]*$/, "");
+}
+
+function shortName(model: string): string {
+  return withoutQuant(model).split(/[/\\]/).pop() || model;
 }
 
 export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
@@ -566,13 +611,16 @@ export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
     requests.filter((entry) => entry.status === "running").map((entry) => entry.model),
   );
   const [only] = running.size === 1 ? running : [];
-  const name = phase.kind === "loading" ? phase.label : only || response?.active_model;
+  const loaded = monitorModels(response).map((entry) => entry.model);
+  const name = phase.kind === "loading" ? phase.label : only || loaded[0];
   if (!name) {
     return null;
   }
   const model = withoutQuant(name);
+  const short = shortName(name);
+  const self = loaded.findIndex((entry) => shortName(entry) === short);
   return {
-    name: model.split(/[/\\]/).pop() || name,
+    name: short,
     phase,
     lastRate:
       requests.find(
@@ -581,6 +629,7 @@ export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
           withoutQuant(entry.model) === model &&
           entry.tok_per_sec != null,
       )?.tok_per_sec ?? null,
+    others: loaded.filter((_, index) => index !== self),
   };
 }
 
@@ -835,13 +884,14 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
   // Keep the leading trapezoid, including any repeated sensor readings.
   const first = Math.max(0, firstIndex(raw, start - 15000) - 1);
   let prior = raw[first];
+  let gpuFloor = prior?.breakBefore ? Math.max(start, prior.t) : start;
   let floor = prior?.breakBefore ? Math.max(start, prior.t) : start;
 
   for (let i = first + 1; i < raw.length; i++) {
     const a = raw[i - 1], b = raw[i];
     if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000) {
       prior = b;
-      floor = Math.max(start, b.t);
+      gpuFloor = floor = Math.max(start, b.t);
       continue;
     }
     const at = b.cpuTime ?? b.t, pt = prior.cpuTime ?? prior.t;
@@ -865,13 +915,14 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
       const watts = same ? a.gpus[j].powerW : index?.get(gpu.key);
       const segment = b.gpuEnergy;
       const wh = segment?.key === gpu.key && segment.previous === a.t
-        ? start <= segment.from ? segment.wh : start >= segment.through ? null
-          : integral(unpack(segment.points), start, segment.through)
-        : clippedWh(a.t, b.t, watts, gpu.powerW, start);
+        ? gpuFloor >= segment.through || segment.through <= segment.from ? null
+          : gpuFloor <= segment.from ? segment.wh
+          : integral(unpack(segment.points), gpuFloor, segment.through)
+        : clippedWh(a.gpuTime ?? a.t, b.gpuTime ?? b.t, watts, gpu.powerW, gpuFloor);
       if (wh != null) {
         energyTotals[gpu.key] = (energyTotals[gpu.key] ?? 0) + wh * scale;
         if (segment?.key === gpu.key && segment.previous === a.t &&
-            segment.estimatedUntil != null && start < segment.estimatedUntil)
+            segment.estimatedUntil != null && gpuFloor < segment.estimatedUntil)
           (estimatedGpus ??= new Set()).add(gpu.key);
       }
     }
