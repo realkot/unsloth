@@ -68,6 +68,17 @@ def build_identity(binary, tag, patch):
 
 
 def known_power_backend(release, name, data):
+    if release == "0.1.943-beta":
+        # The installed coverage build can be upgraded in place. Reject local edits.
+        coverage = {
+            "core/inference/api_monitor.py": "3b1392ffa0dc620180fc0cba189aff61dae69f08e5c8f627511462daa0b5de90",
+            "utils/energy_archives.py": "9e588d0cc2487e2dc41a65a5ab91487edd48b628ef0d87d906065fd8cb15da29",
+            "utils/energy_math.py": "1047a5886f3365d6ea0cc296d8dcbbd6094a53f2799ce8bb4b8bbf4c4c3835e3",
+            "utils/energy_service.py": "575b9e04a771e4087e9a47b930e9b897b9eb945195279d488fe97bde494bacf9",
+            "utils/energy_store.py": "af7f2346f773688bafca2c08d9d6954cb8bfb6d41e1de182b2f0cdcfa80b9cf3",
+            "utils/energy_usage.py": "f8dec2b31f6082233f6f05976bfba434588446feb4d24478fab060b4207c4b07",
+        }
+        return hashlib.sha256(norm(data)).hexdigest() == coverage.get(name)
     if release == "0.1.942-beta":
         # Accept only reviewed 942 modules at their original paths.
         previous = {
