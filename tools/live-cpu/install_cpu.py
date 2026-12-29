@@ -78,7 +78,17 @@ def known_power_backend(release, name, data):
             "utils/energy_store.py": "af7f2346f773688bafca2c08d9d6954cb8bfb6d41e1de182b2f0cdcfa80b9cf3",
             "utils/energy_usage.py": "f8dec2b31f6082233f6f05976bfba434588446feb4d24478fab060b4207c4b07",
         }
-        return hashlib.sha256(norm(data)).hexdigest() == coverage.get(name)
+        # Keep both the coverage and pre-recovery Desktop builds upgradeable.
+        previous = {
+            "core/inference/api_monitor.py": "042f5e236aa94c4de9f3ceec3e6e8c8d832917fb17ba77aacaf7d676cc664f52",
+            "utils/energy_archives.py": "faa246078e324cba7d40a189a01a545b7d02551f5adf38702143b78832d24341",
+            "utils/energy_math.py": "da6c71afa2c0863269bdba76ef53cb40bf6c70186df873db90aeb8bdb484ac76",
+            "utils/energy_service.py": "1c6528111068d523524b2fa0a6e52335a45ee66c1e5c0529fb552710bfa8aec4",
+            "utils/energy_store.py": "793ec56c10a84f2d835b2216c6e5f687272fa8407b4dc76e785ce2a094ff494d",
+            "utils/energy_usage.py": "c5eb87ed00f00c53dd83a1500a61dd9ea7647d39048bc7d728fa817d10d5f4f3",
+        }
+        digest = hashlib.sha256(norm(data)).hexdigest()
+        return digest in (coverage.get(name), previous.get(name))
     if release == "0.1.942-beta":
         # Accept only reviewed 942 modules at their original paths.
         previous = {
