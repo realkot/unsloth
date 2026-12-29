@@ -2,6 +2,8 @@
 
 The cd1b84586 revision keeps the last uncommitted daily totals next to SQLite in `electricity.pending` if a final write fails. The writer validates the revision and the previous commit before replay. A crash or full disk may still lose the last interval. If you see the interrupted-session warning, check the last saved timestamp. Before rolling back, allow this version to recover and quit cleanly. Keep the latest database and any pending file together. Older builds cannot replay that file.
 
+Revision 9575e6afe keeps measured readings across short interruptions, applies observed tariff boundaries, and preserves new account activity after a clock rollback. Archive summaries and exports request totals only. Detailed activity loads when a day is expanded. Reapply accepts each reviewed previous file only on its original path and version.
+
 Revision 4bfb41559 stages each meter poll before publishing its results and retains measured CPU and GPU samples across short read failures. The graph uses the GPU clock for integration. Cold reads of a managed account's old history run outside the sampling lock. An unreadable archive summary stays on disk. CSV exports with damaged days add a damaged column and leave unavailable measurements empty. The upgrade accepts only known module hashes for the matching release.
 
 Revision 13effac2d protects pending totals during failed shutdown reads, retries a busy database on startup and loads detailed historical samples on demand. A warning identifies damaged days. Keep the original database and pending file together before any manual repair. The CPU and GPU load chart tooltips now show simultaneous power where available.

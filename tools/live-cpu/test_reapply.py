@@ -201,6 +201,28 @@ class Reapply(unittest.TestCase):
             self.assertFalse(install_cpu.known_power_backend("0.1.941-beta", name, data))
         self.assertFalse(install_cpu.known_power_backend("0.1.940-beta", "main.py", b"unrelated"))
 
+    def test_943_clock_and_archive_upgrade_checks_version_path_and_bytes(self):
+        accepted = install_cpu.known_power_backend
+        for name in (
+            "routes/energy.py",
+            "utils/energy_archives.py",
+            "utils/energy_math.py",
+            "utils/energy_service.py",
+            "utils/energy_store.py",
+            "utils/energy_usage.py",
+            "utils/gpu_power.py",
+        ):
+            with self.subTest(name=name):
+                data = subprocess.check_output(
+                    ["git", "show", f"4bfb41559293814d60ecb02c853f2ff16191b24e:studio/backend/{name}"],
+                    cwd=Path(__file__).resolve().parents[2],
+                )
+                self.assertTrue(accepted("0.1.943-beta", name, data))
+                self.assertTrue(accepted("0.1.943-beta", name, data.replace(b"\n", b"\r\n")))
+                self.assertFalse(accepted("0.1.943-beta", name, data + b"# local edit"))
+                self.assertFalse(accepted("0.1.943-beta", "other.py", data))
+                self.assertFalse(accepted("0.1.944-beta", name, data))
+
     def test_943_atomic_poll_upgrade_checks_version_path_and_bytes(self):
         accepted = install_cpu.known_power_backend
         for name in (
