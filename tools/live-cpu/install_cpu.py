@@ -95,8 +95,20 @@ def known_power_backend(release, name, data):
             "utils/energy_store.py": "faa44fb547c6f46d0faf169d6548b3ae78579d4664cab2bb0ba9c3c98830c112",
             "utils/energy_usage.py": "56c11148429d1f17d8a54e216bee647fac0b97dbdfa9f4a6c4502de0ef44fb43",
         }
+        before_atomic_poll = {
+            "routes/energy.py": "4b2d96c5c72b2085625b1b81ee381e13c98ce601b0c0c42cd8b72e5ef214285a",
+            "routes/system_live.py": "84dc8845ccd0a89b0db1e17dc514064cf2c705fc2fb583919228c5cc68fc7894",
+            "utils/energy_archives.py": "756a7f5aeb0ef2863c5374ed7fb25abca437a22d0c56557042db1f76dc25604c",
+            "utils/energy_math.py": "3a8db4d54175552bfcf9bdcfe53476cf20be487d9bf66d63c6a648677f8bb4c0",
+            "utils/energy_service.py": "2ccd750ac3a2d4752ca423acba4f19cb64dbe94367b3eba8c5480ca2ee2fd98d",
+            "utils/energy_store.py": "05ea9f75dfa4b5f9af2402a25cddebf175b344d7e8dc19dc70a89886679b242b",
+            "utils/energy_usage.py": "565e8da7bdc200e7352603076e507e5ba6f1316c6b13e433f9b14ec51b2025a5",
+            "utils/gpu_power.py": "ae8de081f930342713fc69b6f243e720ac6de5be3f8bb3c65acda37d1aaf63be",
+        }
         digest = hashlib.sha256(norm(data)).hexdigest()
-        return digest in (coverage.get(name), previous.get(name), recovery.get(name))
+        return digest in (
+            coverage.get(name), previous.get(name), recovery.get(name), before_atomic_poll.get(name),
+        )
     if release == "0.1.942-beta":
         # Accept only reviewed 942 modules at their original paths.
         previous = {
