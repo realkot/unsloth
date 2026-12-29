@@ -4,6 +4,7 @@
 import { EnergyCard } from "./electricity-ui";
 import {
   cpuSensorLabel,
+  formatLoad,
   formatGiB,
   formatTemperature,
   temperatureLevel,
@@ -573,8 +574,8 @@ function CpuCard({
               values: samples.map((s) => s.cpu),
             },
           ]}
-          formatValue={(value) =>
-            value == null ? "–" : `${Math.round(value)}%`
+          formatValue={(value, index) =>
+            formatLoad(value, samples[index].cpuPowerW)
           }
         />
       }
@@ -814,11 +815,11 @@ function GpuCard({
                   values: series((reading) => reading.vramUsedGb),
                 },
           ]}
-          formatValue={(reading) =>
-            reading == null
-              ? "–"
-              : showsLoad
-                ? `${Math.round(reading)}%`
+          formatValue={(reading, index) =>
+            showsLoad
+              ? formatLoad(reading, sampleGpu(samples[index], sampleKey)?.powerW)
+              : reading == null
+                ? "–"
                 : formatGiB(reading)
           }
         />
