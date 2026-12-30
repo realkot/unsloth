@@ -21,7 +21,7 @@ from install_cpu import (
 # Each pair describes an upstream tree and its corresponding Desktop changes.
 SERVER_942 = ("v0.1.942-beta", "dd08d34b5b4569629975670018200f81fe689539")
 SERVER_BASE = "v0.1.943-beta"
-SERVER_SOURCE = "35e7c6d64fa8fbfcb960bc049d5d836d01e0203b"
+SERVER_SOURCE = "63eacbe52ea4c94a931c8aade7a6352e71f91d58"
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
 POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"

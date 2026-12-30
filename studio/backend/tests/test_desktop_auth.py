@@ -829,6 +829,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     system_live_module = ModuleType("routes.system_live")
     system_live_module.router = APIRouter()
     system_live_module.cpu_telemetry = lambda *, history: {}
+    system_live_module.start_cpu_reader = lambda: None
     energy_module = ModuleType("routes.energy")
     energy_module.router = APIRouter()
     energy_module.start_service = lambda monitor, gpu: None
