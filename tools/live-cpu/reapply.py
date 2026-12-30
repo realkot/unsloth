@@ -21,9 +21,9 @@ from install_cpu import (
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
 # Each pair describes an upstream tree and its corresponding Desktop changes.
 SERVER_942 = ("v0.1.942-beta", "dd08d34b5b4569629975670018200f81fe689539")
-SERVER_944 = ("v0.1.944-beta", "6f5a53e7e1d2769692970e2522ca64edb8d14b01")
+SERVER_944 = ("v0.1.944-beta", "a068a08338d5a36bd022fffe33561f9677f9ea8e")
 SERVER_BASE = "v0.1.943-beta"
-SERVER_SOURCE = "011c48c9d203467280714691c3fee07c30db552f"
+SERVER_SOURCE = "7581ac35005d943db119ac4fba8504dacd1fad43"
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
 POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"
