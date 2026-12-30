@@ -92,6 +92,15 @@ def build_identity(binary, tag, patch):
 
 
 def known_power_backend(release, name, data):
+    if release == "0.1.944-beta":
+        # Only the four modules superseded by the compact meter on top of d3dd9192e.
+        previous = {
+            "routes/energy.py": "5eabce02aa73520ad5b86bf55339ae50aa8d11f4e416b55890013810e634ccbe",
+            "utils/energy_archives.py": "4ccb41fc96376b01f52a56a64e957b7cce20b43290bffaf8c78e14070d989150",
+            "utils/energy_service.py": "a309827f90062a512f656b0e4638bbbb1e5331299db2b29c25b068712bf76b02",
+            "utils/energy_store.py": "894f5658b49d5fd94e9fcc5cb0bdb2cb9c830a0bc098046c58a57a11d6b3a91d",
+        }
+        return hashlib.sha256(norm(data)).hexdigest() == previous.get(name)
     if release == "0.1.943-beta":
         # The installed coverage build can be upgraded in place. Reject local edits.
         coverage = {

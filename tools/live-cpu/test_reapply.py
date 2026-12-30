@@ -74,6 +74,37 @@ class DesktopUpgrade(unittest.TestCase):
             (self.src / name).write_bytes(original if name == MANAGED_CHAT else b"# new history")
         return originals
 
+    def test_944_compact_meter_upgrades_only_reviewed_files_and_backs_up_originals(self):
+        self.prepare_944()
+        revision = "d3dd9192e0fe612999f12fb975ec2e83f8b46d9d"
+        names = ("routes/energy.py", "utils/energy_archives.py",
+                 "utils/energy_service.py", "utils/energy_store.py")
+        originals = {}
+        for name in names:
+            with self.subTest(name=name):
+                data = subprocess.check_output(
+                    ["git", "show", f"{revision}:studio/backend/{name}"], cwd=self.repo,
+                )
+                accepted = install_cpu.known_power_backend
+                self.assertTrue(accepted("0.1.944-beta", name, data))
+                self.assertFalse(accepted("0.1.943-beta", name, data))
+                self.assertFalse(accepted("0.1.944-beta", MANAGED_CHAT, data))
+                originals[name] = data.replace(b"\n", b"\r\n")
+                (self.src / name).write_bytes(b"# new meter")
+                target = self.dst / name
+                target.write_bytes(originals[name] + b"# local edit")
+                with self.assertRaisesRegex(RuntimeError, name):
+                    install_cpu.install()
+                self.assertEqual(self.app.read_bytes(), b"old")
+                self.assertFalse(self.backups.exists())
+                target.write_bytes(originals[name])
+
+        install_cpu.install()
+        backup, = self.backups.iterdir()
+        for name in names:
+            self.assertEqual((self.dst / name).read_bytes(), b"# new meter")
+            self.assertEqual((backup / Path(name).name).read_bytes(), originals[name])
+
     def test_944_verifies_and_backs_up_both_history_modules(self):
         originals = self.prepare_944()
         with patch.object(install_cpu.sys, "argv", ["install_cpu.py", "--check"]):
