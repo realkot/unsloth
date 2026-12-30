@@ -9,6 +9,8 @@ the settled part of each interval is billable. A book belongs to one account and
 session at a time. Private keys are volatile, never stored or sent to clients.
 """
 
+from __future__ import annotations
+
 import math
 from bisect import bisect_right
 from collections import deque
@@ -63,9 +65,20 @@ def _day(at, tz):
 
 
 def _span(book):
-    # The public archive stores integer milliseconds. Keep exact API times
-    # until both sensors have finished the current generation.
+    # Intersect sensors on the projected elapsed-time axis. Public start/end
+    # instead bound the calendar observations used for retention and erasure.
     return book.get("_span") or (book["start"], book["end"])
+
+
+def _observe_time(book, at):
+    """Include every observed request edge, even if the wall clock ran backwards."""
+    if at < book["start"]:
+        book["start"] = math.floor(at)
+    if at > book["end"]:
+        end = math.ceil(at)
+        # Rounding a sub-millisecond finish up to midnight would erase the
+        # group along with an unrelated day. Keep it in the observed minute.
+        book["end"] = end - 1 if end > at and end % 60000 == 0 else end
 
 
 def _deletion_limit(book):
@@ -108,23 +121,11 @@ class _Cutoffs:
         return at <= self.latest and at <= self.on(_day(at, tz))
 
 
-def _deleted(
-    book,
-    at,
-    tz,
-    completion = False,
-):
-    for first, last, until in book.get("_deleted", ()):
-        if (at < until or (completion and at == until)) and first <= _day(at, tz) <= last:
-            return True
-    return False
-
-
-def _after_deletion(book, left, right, tz):
+def _after_deletion(book, left, right, tz, calendar = None):
     # Call only on a single date. A fractional cutoff must not discard
     # a whole subsequent pause or an unsettled diagnostic interval.
     if book.get("_deleted"):
-        day = _day(left, tz)
+        day = _day(left if calendar is None else calendar, tz)
         for first, last, until in book["_deleted"]:
             if first <= day <= last:
                 left = max(left, until)
@@ -205,10 +206,15 @@ def erase(
                 )
                 s.pop("genEstimated", None)
                 dirty.add(date)
-    start, end = _span(book)
-    if _day(start, tz) <= last and _day(end, tz) >= first:
+    if _day(book["start"], tz) <= last and _day(book["end"], tz) >= first:
         book.pop("_span", None)
         book.update(generation = empty_sum(), start = 0, end = 0, pending = False, running = [])
+    tail = book.get("_tail")
+    if tail and any(not first <= _day(edge.minute, tz) <= last for edge in tail.get("edges", ())):
+        # A rounded sensor cursor can be on the erased date while an observed
+        # part of its unsettled interval belongs to an adjacent day. Let the
+        # normal settlement cuts filter each part on its own calendar.
+        return
     if first <= _day(at, tz) <= last:
         if "_tail" in book:
             # At midnight the final seconds of yesterday may still be waiting
@@ -665,26 +671,31 @@ def _revoke_overlaps(book, events):
 
 
 def _unpriced(book, request, tz):
-    _credit(_rows(book, request.get("completed", request["end"]), tz), request, True)
     start, end = request["start"], request["end"]
+    opened, completed = request.get("opened", start), request.get("completed", end)
+    _credit(_rows(book, completed, tz), request, True)
     group_start, group_end = _span(book)
     if start < group_end and end > group_start:
         g = book["generation"]
         g["tokens"] += max(0, request.get("tokens") or 0)
         g.update(pricedTokens = 0, incomplete = True, partialTokens = True)
         if end > group_end:
-            book.update(end = math.ceil(end), _span = (group_start, end))
+            book["_span"] = (group_start, end)
     elif end >= group_end:
         book["_span"] = (min(start, end), end)
         g = empty_sum()
         g.update(tokens = max(0, request.get("tokens") or 0), incomplete = True, partialTokens = True)
         book.update(
             generation = g,
-            start = int(min(request["start"], request["end"])),
-            end = math.ceil(request["end"]),
+            start = math.floor(opened),
+            end = math.floor(opened),
             pending = False,
             running = [],
         )
+    else:
+        return
+    _observe_time(book, opened)
+    _observe_time(book, completed)
 
 
 def _gap(row, left, right, seconds, reason):
@@ -889,11 +900,16 @@ def _requests(book, events, tz, until, interrupted):
 
 def _close(book, at, tz, date, targets):
     g = book["generation"]
+    # A backward midnight crossing can finish a group before a date it
+    # touched. The daily ledger can revoke only forward carry. Preserve
+    # energy, cost and raw tokens without publishing an irreversible quote.
+    if book["end"] // 60000 != book["start"] // 60000 and _day(book["end"], tz) > date:
+        g["incomplete"] = True
     if g["incomplete"] or not g["tokens"]:
         for s in targets:
             s["partialTokens"] = True
         return
-    first = min(date, _day(book.get("_opened", book["start"]), tz))
+    first = min(date, _day(book["start"], tz))
     carried = g["tokens"] - (book["groupDayTokens"] if book.get("groupDay") == date else 0)
     g["pricedTokens"] = g["tokens"]
     # Retain only the amounts needed to revoke quotes for one API buffer.
@@ -982,7 +998,7 @@ def _minute_edges(a, z, events, host, edges):
         return
     elapsed = z["mono"] - a["mono"]
     # Larger discontinuities already take the gap path in record().
-    if elapsed == u - t or (t - 1000) // 60000 == (u + 1000) // 60000:
+    if (t - 1000) // 60000 == (u + 1000) // 60000:
         return
     anchors = {}
 
@@ -1009,6 +1025,11 @@ def _minute_edges(a, z, events, host, edges):
             anchor(q["start"], q.get("opened"), opening = True)
             if q["done"]:
                 anchor(q["end"], q.get("completed"), opening = False)
+
+    # Opposite clock steps can cancel between polls. A request can still
+    # place part of the interval on the other side of a tariff or midnight.
+    if elapsed == u - t and all(at == wall for at, wall in anchors.items()):
+        return
 
     def span(
         start,
@@ -1089,7 +1110,7 @@ def _supplement(
             right = start_at
         if left < end_at < right:
             right = end_at
-        left = _after_deletion(book, left, right, tz)
+        left = _after_deletion(book, left, right, tz, calendar)
         amount = curve.energy(left, right)
         if amount is not None:
             for s in _rows(book, calendar, tz):
@@ -1170,23 +1191,30 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
         opening = starts.get(l, ())
         continuing = l == left and prior.intersection(q.get("id") for q in opening)
         if opening and not active and not continuing:
-            book.update(generation = empty_sum(), start = math.floor(l), groupDayTokens = 0, _span = (l, l))
-            book["_opened"] = opening[0].get("opened", l)
+            opened = math.floor(opening[0].get("opened", l))
+            book.update(generation = empty_sum(), start = opened, end = opened, groupDayTokens = 0, _span = (l, l))
         g = book["generation"]
         for q in opening:
             active.add(id(q))
+            _observe_time(book, q.get("opened", l))
             if q.get("partial") or (q["start"] < left and q.get("id") not in prior):
                 g["incomplete"] = True
         if active:
             book["_span"] = (_span(book)[0], r)
-            book["end"] = math.ceil(r)
             if uncertain or lost:
                 g["incomplete"] = True
             for instant in instants.pop(l, ()):
-                _credit(_rows(book, l, tz), instant, True)
+                completed = instant.get("completed", l)
+                _observe_time(book, instant.get("opened", l))
+                _observe_time(book, completed)
+                _credit(_rows(book, completed, tz), instant, True)
                 g["tokens"] += max(0, instant.get("tokens") or 0)
                 g["incomplete"] = True
-        deleted = l < limit and _deleted(book, l, tz)
+        # Use the same calendar as the tariff, keeping the cutoff itself on
+        # the sensor axis. Delayed readings must not recreate an erased day.
+        deleted = l < limit and any(
+            l < until and first <= current_date <= last for first, last, until in book["_deleted"]
+        )
         if not deleted:
             if targets is None:
                 targets = _dated_rows(book, current_date)
@@ -1242,12 +1270,15 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
             active.remove(id(q))
             if not q["done"] or q["end"] > r:
                 carry.add(q.get("id"))
+                if not q["done"]:
+                    _observe_time(book, r)
                 continue
             tokens = max(0, q.get("tokens") or 0)
             if not tokens:
                 g["incomplete"] = True
             g["tokens"] += tokens
             completed = q.get("completed", r)
+            _observe_time(book, completed)
             date = current_date if completed // 60000 == minute[0] else _day(completed, tz)
             credited = targets if targets and date == current_date else _dated_rows(book, date)
             _credit(credited, q, g["incomplete"])

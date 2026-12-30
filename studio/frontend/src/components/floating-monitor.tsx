@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { freshPackage } from "@/features/monitor/sensor-energy";
-import { EnergyCard } from "@/features/monitor/electricity-ui";
 import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import {
   FLOATING_PANEL_POSITION_KEYS,
@@ -35,6 +34,8 @@ import {
   type MonitorSample,
   modelNow,
   niceCeiling,
+  popupNames,
+  popupRate,
   samplesInWindow,
 } from "@/features/monitor/live-history";
 import { TimeSeriesChart } from "@/features/monitor/time-series";
@@ -261,8 +262,14 @@ function ModelSection() {
     return null;
   }
   const { phase } = now;
-  const rate =
-    phase.kind === "generating" ? phase.rate : phase.kind === "ready" ? now.lastRate : null;
+  const measured = api?.activity != null;
+  const rate = popupRate(now, samples.at(-1), measured);
+  const aggregate = measured && now.others.length > 0;
+  const names = measured ? popupNames(now, samples.at(-1)) : [now.name];
+  const name = aggregate
+    ? t("floatingPanels.loadedModels.countMany", { count: now.others.length + 1 })
+    : names[0];
+  const more = aggregate ? 0 : now.others.length + names.length - 1;
   const status =
     phase.kind === "prefill"
       ? phase.percent === null
@@ -273,7 +280,7 @@ function ModelSection() {
           ? t("floatingPanels.monitor.loadingModel")
           : `${t("floatingPanels.monitor.loadingModel")} ${Math.round(phase.progress)}%`
         : phase.kind === "ready"
-          ? rate === null
+          ? measured || rate === null
             ? t("floatingPanels.monitor.ready")
             : t("floatingPanels.monitor.lastReply")
           : phase.kind === "generating"
@@ -284,10 +291,15 @@ function ModelSection() {
       <div className="flex items-end justify-between gap-3">
         <div className="min-w-0">
           <div
-            className="truncate text-ui-12 font-semibold leading-4 text-foreground"
-            title={now.name}
+            className="flex min-w-0 items-center gap-1.5 text-ui-12 font-semibold leading-4 text-foreground"
+            title={[...names, ...now.others].join("\n")}
           >
-            {now.name}
+            <span className="truncate">{name}</span>
+            {more > 0 && (
+              <span className="shrink-0 rounded-full bg-muted px-1.5 text-ui-10 font-normal tabular-nums text-muted-foreground">
+                +{more}
+              </span>
+            )}
           </div>
           <div className="truncate text-ui-11 leading-4 text-muted-foreground">{status}</div>
         </div>
@@ -459,6 +471,12 @@ const MAX_CARD_SECTIONS = 2;
 const SWAP_WORTH_SHOWING_GB = 1;
 
 const MonitorLoadedModels = lazy(() => import("./monitor-loaded-models"));
+// The collector runs independently of the optional monitor details.
+const EnergyCard = lazy(() =>
+  import("@/features/monitor/electricity-ui").then((m) => ({
+    default: m.EnergyCard,
+  })),
+);
 
 const SECTION_CLASS =
   "flex flex-col gap-3 border-t border-border/60 pt-3 first:border-t-0 first:pt-0";
@@ -1292,7 +1310,13 @@ function FloatingMonitorPanel({
                     )}
                   </MonitorSection>
                 )}
-                {showDetails && <EnergyCard compact />}
+                {showDetails && (
+                  <LazyImportBoundary fallback={null}>
+                    <Suspense fallback={null}>
+                      <EnergyCard compact />
+                    </Suspense>
+                  </LazyImportBoundary>
+                )}
                 {ggufBuildLine && (
                   <MonitorSection title={t("settings.resources.gpu.ggufInference")}>
                     <div className="space-y-0.5 text-ui-11 leading-4 text-muted-foreground">

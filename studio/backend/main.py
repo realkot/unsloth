@@ -997,6 +997,38 @@ def bootstrap_banner_lines(
 
 
 @asynccontextmanager
+async def _usage_lifespan(app: FastAPI, read_gpus):
+    """Keep usage receipts and the meter scoped to this server lifespan."""
+    from core.inference.api_monitor import api_monitor as _api_monitor
+    from storage.api_usage_db import (
+        acquire_api_usage_writer as _acquire_api_usage_writer,
+        enqueue_api_usage as _enqueue_api_usage,
+        release_api_usage_writer as _release_api_usage_writer,
+    )
+
+    _api_usage_writer_lease = _acquire_api_usage_writer()
+    try:
+        _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
+        energy = None
+        try:
+            energy = start_energy_service(_api_monitor, read_gpus)
+            if energy is not None or not hasattr(app.state, "energy"):
+                app.state.energy = energy
+            yield
+        finally:
+            _api_monitor.release_terminal_callback(_api_usage_callback_lease)
+            if energy is not None:
+                from starlette.concurrency import run_in_threadpool
+
+                # Another lifespan may have replaced the shared app state.
+                if getattr(app.state, "energy", None) is energy:
+                    app.state.energy = None
+                await run_in_threadpool(energy.stop)
+    finally:
+        await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
+
+
+@asynccontextmanager
 async def lifespan(app: FastAPI):
     import time as _time
 
@@ -1264,54 +1296,35 @@ async def lifespan(app: FastAPI):
         "lifespan startup completed in %.1fms",
         (_time.perf_counter() - _lifespan_started) * 1000,
     )
-    from core.inference.api_monitor import api_monitor as _api_monitor
-    from storage.api_usage_db import (
-        acquire_api_usage_writer as _acquire_api_usage_writer,
-        enqueue_api_usage as _enqueue_api_usage,
-        release_api_usage_writer as _release_api_usage_writer,
-    )
-
-    _api_usage_writer_lease = _acquire_api_usage_writer()
-    _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
     from utils.hardware.gpu_dropout import start_watch as _start_gpu_dropout_watch
-
-    _gpu_dropout_watch = _start_gpu_dropout_watch()
     from core.inference import hosted_video_jobs as _cloud_clips
     from routes.video import resume_cloud_videos
 
-    # Held here: the loop itself keeps only a weak reference to a task.
-    _cloud_resume = asyncio.create_task(resume_cloud_videos())
-    app.state.energy = start_energy_service(
-        _api_monitor,
-        lambda: _get_cached_system_gpu_info(_lifespan_log, max_age_s = 1.0),
-    )
-    try:
-        yield
-    finally:
-        _cloud_resume.cancel()
-        _gpu_dropout_watch.set()
-        _api_monitor.release_terminal_callback(_api_usage_callback_lease)
+    async with _usage_lifespan(
+        app, lambda: _get_cached_system_gpu_info(_lifespan_log, max_age_s = 1.0)
+    ):
+        _gpu_dropout_watch = _start_gpu_dropout_watch()
+        # Held here: the loop itself keeps only a weak reference to a task.
+        _cloud_resume = asyncio.create_task(resume_cloud_videos())
+        try:
+            yield
+        finally:
+            _cloud_resume.cancel()
+            _gpu_dropout_watch.set()
 
-        # Retire the warm epoch and stall watchdog before the first shutdown await.
-        _stop_post_warm_thread()
-        from utils.stall_watchdog import stop_stall_watchdog
+            # Retire the warm epoch and stall watchdog before the first shutdown await.
+            _stop_post_warm_thread()
+            from utils.stall_watchdog import stop_stall_watchdog
 
-        stop_stall_watchdog()
+            stop_stall_watchdog()
 
-        _invalidate_detection = getattr(_hw_module, "invalidate_detection", None)
-        if _invalidate_detection is not None:
-            _invalidate_detection()
-        _first_response_sent.set()
-
-        if app.state.energy is not None:
-            from starlette.concurrency import run_in_threadpool
-            await run_in_threadpool(app.state.energy.stop)
-            app.state.energy = None
+            _invalidate_detection = getattr(_hw_module, "invalidate_detection", None)
+            if _invalidate_detection is not None:
+                _invalidate_detection()
+            _first_response_sent.set()
 
     await _cloud_clips.before_exit(10.0)
     await asyncio.to_thread(_claude_desktop, "shutdown")
-
-    await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
 
     from core.inference.openai_codex_auth import shutdown_flows
 
