@@ -34,7 +34,17 @@ Set the optional CPU_BUILD environment variable to an absolute path on a drive w
 
 After an official update, let Desktop finish updating its backend, quit from the tray and run Reapply.cmd. A changed version requires network access, build tools, disk space and a matching upstream tag. The script checks the patch against a fresh checkout, runs tests, rebuilds and checks installed backend files. Review any conflicts manually. Do not mix releases. Use --check for validation only. A missing or mismatched build reports that a rebuild is required without starting one. The patch is preflighted one file at a time. Files whose entire change is already present upstream (for example the Connected apps gear) are skipped only if the reverse patch checks cleanly. A genuine conflict stops the operation before any files are patched. Each retry uses a separate directory and preserves earlier interrupted checkouts. The source pointer changes only after a successful build.
 
-Desktop 0.1.943-beta uses the complete server meter patch from SERVER_BASE to SERVER_SOURCE. Keep the matching release tag and the studio-backend-accounting-943 branch. The separate SERVER_942 pair preserves the 0.1.942-beta patch in studio-backend-accounting-942. The marker covers the patch, binary and installed Python sources in the build tree. Reapply selects a pinned patch from the target source for older releases. Releases with the original Monitor page use BASE and RELEASE_SOURCE. Versions that share useMonitorCards with the chat side panel use PANEL_BASE and PANEL_SOURCE. Keep the Git history and the base release tag. When updating a patch, test it on a matching tree and advance both references of that pair together. The two paths prevent unrelated upstream changes from entering an older Desktop installation. Even --rebuild excludes uncommitted changes. A successful patch check on a development branch does not guarantee that a future Desktop release will build.
+Reapply selects a patch for the exact installed Desktop version. It does not upgrade Desktop. Keep each release tag and its matching integration commit in the local Git checkout.
+
+| Desktop version | Patch references | Python files checked |
+| --- | --- | --- |
+| `0.1.944-beta` | `SERVER_944`, based on upstream commit `286bf614d873407cbeff6c5cd54a4abe1c7eedd6` | 15 |
+| `0.1.943-beta` | `SERVER_BASE` and `SERVER_SOURCE` in `studio-backend-accounting-943` | 13 |
+| `0.1.942-beta` | `SERVER_942` in `studio-backend-accounting-942` | 12 |
+
+For 944, Reapply checks the local release tag and the commit of a freshly cloned checkout before applying the patch. A missing integration SHA, an unexpected base commit or an unreviewed newer release stops the operation. For a new Desktop release, review the backend file list and the release delta on a matching tree, then add a separate tag and commit pair. The build marker covers the patch, executable and Python files in the release manifest. Even `--rebuild` excludes uncommitted changes.
+
+Earlier browser-meter releases with the original Monitor page use `BASE` and `RELEASE_SOURCE`. Versions that share `useMonitorCards` with the chat side panel use `PANEL_BASE` and `PANEL_SOURCE`. A successful patch check on a development branch does not guarantee that a future Desktop release will build.
 
 Backups of changed files are under backups/native-*. To roll back, quit Desktop, restore the executable and each backend file from the same backup as listed below. Rename the cpu-reader directory after the helper exits to disable it. For a fully stock installation use the official matching release if previous local patches were already present.
 
@@ -61,7 +71,8 @@ Backups use file basenames. Restore the executable and the following files from 
 
 - main.py
 - routes/system_live.py, routes/inference.py and routes/accounts.py
-- routes/managed_engine_chat.py on Desktop 0.1.943-beta
+- routes/managed_engine_chat.py on Desktop 0.1.943-beta and 0.1.944-beta
+- core/monitor_history.py and storage/monitor_history_db.py on Desktop 0.1.944-beta
 - core/inference/api_monitor.py
 - utils/gpu_power.py
 - routes/energy.py
@@ -73,6 +84,8 @@ An .absent marker identifies a module added by this installation. Remove only th
 The archive upgrade requires all twelve Python modules on Desktop 0.1.942-beta. An incomplete cached checkout requires a rebuild. The installer accepts the stock accounts route or an already matching copy. It rejects local edits to that route, even when a copy exists in the previous directory. On earlier browser-meter releases it leaves account management and server meter files alone.
 
 Desktop 0.1.943-beta includes a thirteenth module, `routes/managed_engine_chat.py`, for requests sent through the managed chat engine. Its contents are part of the build marker. Rebuild a cached Desktop if this file is missing or has changed. The 0.1.942-beta marker still covers its original twelve files in the same order.
+
+Desktop 0.1.944-beta keeps the stock managed chat route in the manifest and adds both upstream Monitor history modules. The installer checks the history files against the 944 tag or the matching build before replacing anything. A missing or locally edited one stops installation. Restore both from the same backup when rolling back. The two files are Python code. Recorded data stays in the user profile.
 
 When upgrading from `9575e6afe`, the installer checks the managed chat route against the stock 0.1.943-beta tag or the new build. Only the six previously modified files being replaced (`main.py`, `routes/inference.py`, `core/inference/api_monitor.py` and the three `utils/energy_{math,service,usage}.py` modules) have additional path-specific checksums for this revision. A missing or locally edited chat route stops installation before any files are replaced. Include the backed-up `managed_engine_chat.py` when restoring this release.
 

@@ -44,15 +44,30 @@ SERVER_ADDITIONS = (
 NEW_BACKEND = ("utils/gpu_power.py", *SERVER_ADDITIONS)
 BACKEND_942 = (*LEGACY_BACKEND, "routes/accounts.py", *SERVER_ADDITIONS)
 BACKEND = (*BACKEND_942, "routes/managed_engine_chat.py")
+BACKEND_944 = (*BACKEND, "core/monitor_history.py", "storage/monitor_history_db.py")
+STOCK_944 = "286bf614d873407cbeff6c5cd54a4abe1c7eedd6"
 
 
 def backend_modules(tag):
     """Keep the original file order for previously published build markers."""
-    match = re.match(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-|$)", tag)
-    version = tuple(map(int, match.groups())) if match else ()
-    if version >= (0, 1, 943):
+    if tag == "v0.1.944-beta":
+        return BACKEND_944
+    if tag == "v0.1.943-beta":
         return BACKEND
-    return BACKEND_942 if version >= (0, 1, 942) else LEGACY_BACKEND
+    if tag == "v0.1.942-beta":
+        return BACKEND_942
+    match = re.match(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)", tag)
+    if match and tuple(map(int, match.groups())) >= (0, 1, 942):
+        raise RuntimeError("Unsupported Desktop release: " + tag)
+    return LEGACY_BACKEND
+
+
+def verify_944_base(checkout, ref):
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=checkout,
+    ).decode("ascii").strip()
+    if commit != STOCK_944:
+        raise RuntimeError("Unexpected Desktop base for v0.1.944-beta: " + commit)
 
 
 def server_release(tag):
@@ -195,11 +210,17 @@ def install():
     release = ver(app)
     if release != ver(built) or release != os.environ["CPU_VERSION"]:
         raise RuntimeError("Build does not match installed release")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?", release):
+        raise RuntimeError("Unexpected Desktop version")
+    tag = "v" + release
+    modules = backend_modules(tag)
+    server = modules != LEGACY_BACKEND
     original_repo = Path(os.environ.get("CPU_ORIGINAL_REPO", root))
+    if tag == "v0.1.944-beta":
+        verify_944_base(original_repo, tag)
     before = {app: app.read_bytes()}
     changes = {app: built} if before[app] != built.read_bytes() else {}
-    server = server_release("v" + release)
-    for rel in backend_modules("v" + release):
+    for rel in modules:
         target = studio / "backend" / rel
         src = root / "studio/backend" / rel
         if not src.is_file() or src.is_symlink():

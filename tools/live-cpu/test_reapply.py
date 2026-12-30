@@ -15,6 +15,7 @@ CHANGED_943 = (
     "utils/energy_math.py", "utils/energy_service.py", "utils/energy_usage.py",
 )
 MANAGED_CHAT = "routes/managed_engine_chat.py"
+HISTORY_944 = ("core/monitor_history.py", "storage/monitor_history_db.py")
 
 
 class DesktopUpgrade(unittest.TestCase):
@@ -58,6 +59,74 @@ class DesktopUpgrade(unittest.TestCase):
                 (folder / name).write_bytes(b"# unchanged")
         for name in ("utils/energy_archives.py", "utils/energy_usage.py"):
             (self.src / name).write_bytes(b"# new")
+
+    def prepare_944(self):
+        os.environ["CPU_VERSION"] = "0.1.944-beta"
+        originals = {}
+        for name in (MANAGED_CHAT, *HISTORY_944):
+            original = subprocess.check_output(
+                ["git", "show", "v0.1.944-beta:studio/backend/" + name], cwd=self.repo,
+            )
+            originals[name] = original.replace(b"\n", b"\r\n")
+            for folder in (self.src, self.dst):
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.dst / name).write_bytes(originals[name])
+            (self.src / name).write_bytes(original if name == MANAGED_CHAT else b"# new history")
+        return originals
+
+    def test_944_verifies_and_backs_up_both_history_modules(self):
+        originals = self.prepare_944()
+        with patch.object(install_cpu.sys, "argv", ["install_cpu.py", "--check"]):
+            install_cpu.install()
+        self.assertFalse(self.backups.exists())
+        self.assertEqual(self.app.read_bytes(), b"old")
+        install_cpu.install()
+        backup, = self.backups.iterdir()
+        for name in HISTORY_944:
+            self.assertEqual((self.dst / name).read_bytes(), b"# new history")
+            self.assertEqual((backup / Path(name).name).read_bytes(), originals[name])
+        self.assertEqual((self.dst / MANAGED_CHAT).read_bytes(), originals[MANAGED_CHAT])
+        install_cpu.install()
+        self.assertEqual(list(self.backups.iterdir()), [backup])
+
+    def test_944_rejects_missing_or_edited_history_before_writing(self):
+        originals = self.prepare_944()
+        for name in HISTORY_944:
+            with self.subTest(name=name):
+                target = self.dst / name
+                target.unlink()
+                with self.assertRaisesRegex(RuntimeError, name):
+                    install_cpu.install()
+                target.write_bytes(originals[name] + b"# local")
+                with self.assertRaisesRegex(RuntimeError, name):
+                    install_cpu.install()
+                target.write_bytes(originals[name])
+                self.assertEqual(self.app.read_bytes(), b"old")
+                self.assertFalse(self.backups.exists())
+
+    def test_944_history_failure_rolls_back_executable_and_all_prior_modules(self):
+        originals = self.prepare_944()
+        replace = os.replace
+
+        def lock_history(src, dst):
+            if dst == self.dst / HISTORY_944[-1]:
+                raise PermissionError("locked history")
+            replace(src, dst)
+
+        with patch.object(os, "replace", side_effect=lock_history):
+            with self.assertRaisesRegex(PermissionError, "locked history"):
+                install_cpu.install()
+        for name, data in originals.items():
+            self.assertEqual((self.dst / name).read_bytes(), data)
+        self.assertEqual(self.app.read_bytes(), b"old")
+        self.assertFalse((self.dst / "utils/energy_usage.py").exists())
+
+    def test_unknown_release_rejected_by_direct_installer(self):
+        os.environ["CPU_VERSION"] = "0.1.945-beta"
+        with self.assertRaisesRegex(RuntimeError, "Unsupported Desktop"):
+            install_cpu.install()
+        self.assertFalse(self.backups.exists())
+        self.assertEqual(self.app.read_bytes(), b"old")
 
     def test_943_upgrades_reviewed_files_and_backs_up_the_stock_chat_route(self):
         os.environ["CPU_VERSION"] = "0.1.943-beta"
@@ -262,7 +331,7 @@ class Reapply(unittest.TestCase):
             binary = root / "target/release/unsloth-studio.exe"
             binary.parent.mkdir(parents=True)
             binary.touch()
-            for tag in ("v0.1.942-beta", "v0.1.943-beta"):
+            for tag in ("v0.1.942-beta", "v0.1.943-beta", "v0.1.944-beta"):
                 with (
                     self.subTest(tag=tag),
                     patch.object(reapply, "build", root),
@@ -274,7 +343,9 @@ class Reapply(unittest.TestCase):
                 ):
                     src = root / ("source-" + tag)
                     modules = install_cpu.backend_modules(tag)
-                    self.assertEqual(MANAGED_CHAT in modules, tag == "v0.1.943-beta")
+                    self.assertEqual(MANAGED_CHAT in modules, tag != "v0.1.942-beta")
+                    for name in HISTORY_944:
+                        self.assertEqual(name in modules, tag == "v0.1.944-beta")
                     if tag == "v0.1.942-beta":
                         # The legacy cache hashes each path and file in this order.
                         self.assertEqual(modules, (
@@ -295,8 +366,19 @@ class Reapply(unittest.TestCase):
                     reapply.main()
                     install.assert_called_once()
                     route = src / "studio/backend" / MANAGED_CHAT
+                    if tag == "v0.1.944-beta":
+                        self.assertEqual(modules, (*install_cpu.BACKEND, *HISTORY_944))
+                        for name in HISTORY_944:
+                            history = src / "studio/backend" / name
+                            history.write_bytes(b"edited")
+                            with self.assertRaisesRegex(RuntimeError, "rebuild required"):
+                                reapply.main()
+                            history.unlink()
+                            with self.assertRaisesRegex(RuntimeError, "rebuild required"):
+                                reapply.main()
+                            history.write_bytes(b"old")
                     route.write_bytes(b"changed")
-                    if tag == "v0.1.943-beta":
+                    if tag != "v0.1.942-beta":
                         with self.assertRaisesRegex(RuntimeError, "rebuild required"):
                             reapply.main()
                         route.unlink()
@@ -625,6 +707,30 @@ class Reapply(unittest.TestCase):
             self.assertEqual(reapply.patch_for_source(root, "v0.1.943-beta"), b"server")
             diff.assert_called_with("v0.1.943-beta", reapply.SERVER_SOURCE)
             self.assertNotEqual(reapply.SERVER_SOURCE, reapply.SERVER_942[1])
+            self.assertEqual(reapply.patch_for_source(root, "v0.1.944-beta"), b"server")
+            diff.assert_called_with("v0.1.944-beta", reapply.SERVER_944[1])
+            self.assertNotIn(reapply.SERVER_944[1], (reapply.SERVER_942[1], reapply.SERVER_SOURCE))
+
+    def test_future_and_unreviewed_server_tags_cannot_select_an_older_patch(self):
+        import reapply
+
+        with patch.object(reapply, "release_patch") as diff:
+            for tag in ("v0.1.943-rc", "v0.1.944", "v0.1.944-beta.1", "v0.1.945-beta", "v1.0.0"):
+                with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Unsupported Desktop"):
+                    reapply.patch_for_source(Path(__file__).parent, tag)
+            diff.assert_not_called()
+
+    def test_944_requires_a_pinned_revision_and_the_exact_upstream_commit(self):
+        import reapply
+
+        with patch.object(reapply.subprocess, "check_output", return_value=b"0" * 40) as git:
+            with self.assertRaisesRegex(RuntimeError, "not pinned"):
+                reapply.release_patch("v0.1.944-beta", "not-a-commit")
+            git.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "Unexpected Desktop base"):
+                reapply.release_patch("v0.1.944-beta", "1" * 40)
+            self.assertEqual(git.call_count, 1)
+            self.assertIn("rev-parse", git.call_args.args[0])
 
     def test_patch_tracks_the_monitor_layout_in_the_target_release(self):
         import reapply

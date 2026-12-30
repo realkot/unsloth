@@ -15,11 +15,13 @@ build = Path(os.environ.get("CPU_BUILD") or repo.parent / "build").resolve()
 os.environ.setdefault("CPU_BUILD", str(build))
 from install_cpu import (
     app, ver, helper, build_identity, backend_identity, backend_modules, server_release,
+    verify_944_base,
 )
 
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
 # Each pair describes an upstream tree and its corresponding Desktop changes.
 SERVER_942 = ("v0.1.942-beta", "dd08d34b5b4569629975670018200f81fe689539")
+SERVER_944 = ("v0.1.944-beta", "81409d438b67511aaee5d0a48fd29dd4b8095fd5")
 SERVER_BASE = "v0.1.943-beta"
 SERVER_SOURCE = "63eacbe52ea4c94a931c8aade7a6352e71f91d58"
 BASE = "v0.1.939-beta"
@@ -35,10 +37,11 @@ PANEL_SOURCE = "6b793363b764a46de3e405720e109444cd4993f5"
 
 def patch_for_source(src, tag):
     """Use the monitor structure of the release, including a cached checkout."""
-    if tag == SERVER_942[0]:
-        return release_patch(*SERVER_942)
     if server_release(tag):
-        return release_patch(SERVER_BASE, SERVER_SOURCE)
+        for base, revision in (SERVER_942, (SERVER_BASE, SERVER_SOURCE), SERVER_944):
+            if tag == base:
+                return release_patch(base, revision)
+        raise RuntimeError("Unsupported Desktop release: " + tag)
     page = src / "studio/frontend/src/features/monitor/monitor-page.tsx"
     if tag != BASE and page.is_file() and b"export function useMonitorCards(" in page.read_bytes():
         return release_patch(PANEL_BASE, PANEL_SOURCE)
@@ -46,6 +49,10 @@ def patch_for_source(src, tag):
 
 
 def release_patch(base=BASE, revision=RELEASE_SOURCE):
+    if base == SERVER_944[0]:
+        if not re.fullmatch("[0-9a-f]{40}", revision) or revision in (SERVER_SOURCE, SERVER_942[1]):
+            raise RuntimeError("Desktop 944 patch is not pinned to its own revision")
+        verify_944_base(repo, base)
     return subprocess.check_output(
         ["git", "diff", "--binary", base, revision, "--",
          "studio/backend", "studio/frontend", "studio/src-tauri"], cwd=repo,
@@ -92,7 +99,7 @@ def apply_patch(src, patch):
 
 def main():
     release = ver(app)
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?", release):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?", release):
         raise ValueError("Unexpected Desktop version")
     os.environ["CPU_VERSION"] = release
     if not (helper / "CpuReader.exe").exists():
@@ -144,6 +151,8 @@ def main():
             "https://github.com/unslothai/unsloth.git",
             src,
         )
+        if tag == SERVER_944[0]:
+            verify_944_base(src, "HEAD")
         patch = patch_for_source(src, tag)
         if not patch:
             raise RuntimeError("Missing monitor changes")
