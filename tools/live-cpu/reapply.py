@@ -14,14 +14,14 @@ repo = here.parents[1]
 build = Path(os.environ.get("CPU_BUILD") or repo.parent / "build").resolve()
 os.environ.setdefault("CPU_BUILD", str(build))
 from install_cpu import (
-    BACKEND, LEGACY_BACKEND, app, ver, helper, build_identity, backend_identity, server_release,
+    app, ver, helper, build_identity, backend_identity, backend_modules, server_release,
 )
 
 # Keep the release delta independent of upstream merges on cpu-live-monitor.
 # Each pair describes an upstream tree and its corresponding Desktop changes.
 SERVER_942 = ("v0.1.942-beta", "dd08d34b5b4569629975670018200f81fe689539")
 SERVER_BASE = "v0.1.943-beta"
-SERVER_SOURCE = "9575e6afea59dd1ab8ca96756683088ec7fc1e5d"
+SERVER_SOURCE = "35e7c6d64fa8fbfcb960bc049d5d836d01e0203b"
 BASE = "v0.1.939-beta"
 RELEASE_SOURCE = "ee3dd8404021e0dc7089fdaf1dd220ebff5fd0f7"
 POWER_BASE = "9bb2741057a05ed6aa184ef46ff8948b9a454256"
@@ -114,14 +114,19 @@ def main():
     review = b"" if server else release_patch(REVIEW_BASE, REVIEW_SOURCE)
     if not patch or (not server and not (power and history and review)):
         raise RuntimeError("Missing monitor changes")
-    modules = BACKEND if server else LEGACY_BACKEND
+    modules = backend_modules(tag)
+
+    def expected_identity():
+        sources = backend_identity(src, modules) if server else b""
+        return build_identity(binary, tag, patch + power + history + review + sources)
+
     if (
         "--rebuild" in sys.argv
         or any(not (src / "studio/backend" / name).is_file() for name in modules)
         or not binary.exists()
         or ver(binary) != release
         or not marker.exists()
-        or marker.read_text().strip() != build_identity(binary, tag, patch + power + history + review + (backend_identity(src) if server else b""))
+        or marker.read_text().strip() != expected_identity()
     ):
         if "--check" in sys.argv:
             raise RuntimeError("Desktop rebuild required. Run Reapply.cmd without --check.")
@@ -174,7 +179,7 @@ def main():
         )
         run(front, "node", npm, "run", "build")
         run(src / "studio/src-tauri", "cargo", "build", "--locked", "--release", "-j", "10")
-        identity = build_identity(binary, tag, patch + power + history + review + (backend_identity(src) if server else b""))
+        identity = expected_identity()
         source_pointer.write_text(src.parent.name)
         marker.write_text(identity)
     install_from(src, src if (src / ".git").exists() else repo)

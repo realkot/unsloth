@@ -61,6 +61,7 @@ Backups use file basenames. Restore the executable and the following files from 
 
 - main.py
 - routes/system_live.py, routes/inference.py and routes/accounts.py
+- routes/managed_engine_chat.py on Desktop 0.1.943-beta
 - core/inference/api_monitor.py
 - utils/gpu_power.py
 - routes/energy.py
@@ -70,6 +71,10 @@ Backups use file basenames. Restore the executable and the following files from 
 An .absent marker identifies a module added by this installation. Remove only the corresponding added module during a manual rollback. The installer rolls back file replacements if a write fails. The SQLite database in the Studio data directory is independent of the program backup. Preserve the whole energy directory with Studio stopped before a manual restoration.
 
 The archive upgrade requires all twelve Python modules on Desktop 0.1.942-beta. An incomplete cached checkout requires a rebuild. The installer accepts the stock accounts route or an already matching copy. It rejects local edits to that route, even when a copy exists in the previous directory. On earlier browser-meter releases it leaves account management and server meter files alone.
+
+Desktop 0.1.943-beta includes a thirteenth module, `routes/managed_engine_chat.py`, for requests sent through the managed chat engine. Its contents are part of the build marker. Rebuild a cached Desktop if this file is missing or has changed. The 0.1.942-beta marker still covers its original twelve files in the same order.
+
+When upgrading from `9575e6afe`, the installer checks the managed chat route against the stock 0.1.943-beta tag or the new build. Only the six previously modified files being replaced (`main.py`, `routes/inference.py`, `core/inference/api_monitor.py` and the three `utils/energy_{math,service,usage}.py` modules) have additional path-specific checksums for this revision. A missing or locally edited chat route stops installation before any files are replaced. Include the backed-up `managed_engine_chat.py` when restoring this release.
 
 Before upgrading, keep a separate copy of the energy directory with Desktop fully closed. The new meter registers historical data as account archives and keeps live readings separately. Older builds cannot display the new archive and usage data. Restoring a pre-upgrade database replaces later readings and settings. Preserve the newer directory separately before reverting.
 

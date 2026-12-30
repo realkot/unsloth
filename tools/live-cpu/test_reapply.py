@@ -9,6 +9,14 @@ from unittest.mock import patch
 import install_cpu
 
 
+PREVIOUS_943 = "9575e6afea59dd1ab8ca96756683088ec7fc1e5d"
+CHANGED_943 = (
+    "main.py", "routes/inference.py", "core/inference/api_monitor.py",
+    "utils/energy_math.py", "utils/energy_service.py", "utils/energy_usage.py",
+)
+MANAGED_CHAT = "routes/managed_engine_chat.py"
+
+
 class DesktopUpgrade(unittest.TestCase):
     """Run the actual installer on a separate Studio tree and a fake executable."""
 
@@ -50,6 +58,71 @@ class DesktopUpgrade(unittest.TestCase):
                 (folder / name).write_bytes(b"# unchanged")
         for name in ("utils/energy_archives.py", "utils/energy_usage.py"):
             (self.src / name).write_bytes(b"# new")
+
+    def test_943_upgrades_reviewed_files_and_backs_up_the_stock_chat_route(self):
+        os.environ["CPU_VERSION"] = "0.1.943-beta"
+        originals = {}
+        for name in (*CHANGED_943, MANAGED_CHAT):
+            original = subprocess.check_output(
+                ["git", "show", f"{PREVIOUS_943}:studio/backend/{name}"], cwd=self.repo,
+            )
+            # Use Windows endings to verify the backup preserves the actual bytes.
+            originals[name] = original.replace(b"\n", b"\r\n")
+            (self.dst / name).write_bytes(originals[name])
+            (self.src / name).write_bytes(b"# updated")
+        with patch.object(install_cpu.sys, "argv", ["install_cpu.py", "--check"]):
+            install_cpu.install()
+        self.assertFalse(self.backups.exists())
+        self.assertEqual(self.app.read_bytes(), b"old")
+        install_cpu.install()
+        backup, = self.backups.iterdir()
+        for name, original in originals.items():
+            with self.subTest(name=name):
+                self.assertEqual((self.dst / name).read_bytes(), b"# updated")
+                self.assertEqual((backup / Path(name).name).read_bytes(), original)
+        install_cpu.install()
+        self.assertEqual(list(self.backups.iterdir()), [backup])
+
+    def test_943_requires_the_chat_route_and_rejects_an_untrusted_previous_copy(self):
+        os.environ["CPU_VERSION"] = "0.1.943-beta"
+        with self.assertRaisesRegex(RuntimeError, "Missing or linked build file: " + MANAGED_CHAT):
+            install_cpu.install()
+        (self.src / MANAGED_CHAT).write_bytes(b"# updated")
+        with self.assertRaisesRegex(RuntimeError, "Missing installation file: " + MANAGED_CHAT):
+            install_cpu.install()
+        previous = install_cpu.package / "previous"
+        previous.mkdir()
+        (previous / Path(MANAGED_CHAT).name).write_bytes(b"# local")
+        (self.dst / MANAGED_CHAT).write_bytes(b"# local")
+        with self.assertRaisesRegex(RuntimeError, "Unexpected local changes: " + MANAGED_CHAT):
+            install_cpu.install()
+        self.assertEqual((self.dst / MANAGED_CHAT).read_bytes(), b"# local")
+        self.assertEqual(self.app.read_bytes(), b"old")
+        self.assertFalse(self.backups.exists())
+
+    def test_locked_943_chat_route_rolls_back_the_executable_and_new_files(self):
+        os.environ["CPU_VERSION"] = "0.1.943-beta"
+        route = self.dst / MANAGED_CHAT
+        original = subprocess.check_output(
+            ["git", "show", "v0.1.943-beta:studio/backend/" + MANAGED_CHAT], cwd=self.repo,
+        )
+        route.write_bytes(original)
+        (self.src / MANAGED_CHAT).write_bytes(b"# updated")
+        replace = os.replace
+
+        def lock_route(src, dst):
+            if dst == route:
+                raise PermissionError("locked route")
+            return replace(src, dst)
+
+        with patch.object(os, "replace", side_effect=lock_route):
+            with self.assertRaisesRegex(PermissionError, "locked route"):
+                install_cpu.install()
+        self.assertEqual(self.app.read_bytes(), b"old")
+        self.assertEqual(route.read_bytes(), original)
+        self.assertFalse(route.with_suffix(".py.lhm-new").exists())
+        self.assertFalse((self.dst / "utils/energy_archives.py").exists())
+        self.assertFalse((self.dst / "utils/energy_usage.py").exists())
 
     def test_account_upgrade_backs_up_original_and_marks_both_new_modules(self):
         name = "routes/accounts.py"
@@ -141,7 +214,7 @@ class Reapply(unittest.TestCase):
             root = Path(temp)
             tag = "v0.1.942-beta"
             backend = root / ("source-" + tag) / "studio/backend"
-            for name in install_cpu.BACKEND:
+            for name in install_cpu.backend_modules(tag):
                 if name == "utils/energy_archives.py":
                     continue
                 file = backend / name
@@ -180,6 +253,60 @@ class Reapply(unittest.TestCase):
                 self.assertNotEqual(before, install_cpu.backend_identity(root))
                 path.write_bytes(b"old")
 
+    def test_cached_install_uses_the_backend_manifest_of_its_own_release(self):
+        import reapply
+
+        with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
+            root = Path(temp)
+            (root / "CpuReader.exe").touch()
+            binary = root / "target/release/unsloth-studio.exe"
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            for tag in ("v0.1.942-beta", "v0.1.943-beta"):
+                with (
+                    self.subTest(tag=tag),
+                    patch.object(reapply, "build", root),
+                    patch.object(reapply, "helper", root),
+                    patch.object(reapply, "ver", return_value=tag[1:]),
+                    patch.object(reapply.sys, "argv", ["reapply.py", "--check"]),
+                    patch.object(reapply, "patch_for_source", return_value=b"fixture"),
+                    patch.object(reapply, "install_from") as install,
+                ):
+                    src = root / ("source-" + tag)
+                    modules = install_cpu.backend_modules(tag)
+                    self.assertEqual(MANAGED_CHAT in modules, tag == "v0.1.943-beta")
+                    if tag == "v0.1.942-beta":
+                        # The legacy cache hashes each path and file in this order.
+                        self.assertEqual(modules, (
+                            "main.py", "routes/system_live.py", "routes/inference.py",
+                            "core/inference/api_monitor.py", "utils/gpu_power.py",
+                            "routes/accounts.py", "routes/energy.py", "utils/energy_math.py",
+                            "utils/energy_store.py", "utils/energy_service.py",
+                            "utils/energy_archives.py", "utils/energy_usage.py",
+                        ))
+                    for name in modules:
+                        file = src / "studio/backend" / name
+                        file.parent.mkdir(parents=True, exist_ok=True)
+                        file.write_bytes(b"old")
+                    identity = install_cpu.backend_identity(src, modules)
+                    (root / ("built-" + tag)).write_text(
+                        install_cpu.build_identity(binary, tag, b"fixture" + identity)
+                    )
+                    reapply.main()
+                    install.assert_called_once()
+                    route = src / "studio/backend" / MANAGED_CHAT
+                    route.write_bytes(b"changed")
+                    if tag == "v0.1.943-beta":
+                        with self.assertRaisesRegex(RuntimeError, "rebuild required"):
+                            reapply.main()
+                        route.unlink()
+                        with self.assertRaisesRegex(RuntimeError, "rebuild required"):
+                            reapply.main()
+                        install.assert_called_once()
+                    else:
+                        reapply.main()
+                        self.assertEqual(install.call_count, 2)
+
     def test_rollback_all_new_modules(self):
         with tempfile.TemporaryDirectory(dir=os.environ["CPU_BUILD"]) as temp:
             root = Path(temp)
@@ -200,6 +327,21 @@ class Reapply(unittest.TestCase):
             data = b"unexpected edits"
             self.assertFalse(install_cpu.known_power_backend("0.1.941-beta", name, data))
         self.assertFalse(install_cpu.known_power_backend("0.1.940-beta", "main.py", b"unrelated"))
+
+    def test_943_managed_chat_upgrade_restricts_exceptions_to_reviewed_modules(self):
+        accepted = install_cpu.known_power_backend
+        for name in CHANGED_943:
+            with self.subTest(name=name):
+                data = subprocess.check_output(
+                    ["git", "show", f"{PREVIOUS_943}:studio/backend/{name}"],
+                    cwd=Path(__file__).resolve().parents[2],
+                )
+                self.assertTrue(accepted("0.1.943-beta", name, data))
+                self.assertTrue(accepted("0.1.943-beta", name, data.replace(b"\n", b"\r\n")))
+                self.assertFalse(accepted("0.1.943-beta", name, data + b"# local edit"))
+                self.assertFalse(accepted("0.1.943-beta", MANAGED_CHAT, data))
+                self.assertFalse(accepted("0.1.942-beta", name, data))
+                self.assertFalse(accepted("0.1.944-beta", name, data))
 
     def test_943_clock_and_archive_upgrade_checks_version_path_and_bytes(self):
         accepted = install_cpu.known_power_backend

@@ -42,18 +42,27 @@ SERVER_ADDITIONS = (
     "utils/energy_service.py", "utils/energy_archives.py", "utils/energy_usage.py",
 )
 NEW_BACKEND = ("utils/gpu_power.py", *SERVER_ADDITIONS)
-BACKEND = (*LEGACY_BACKEND, "routes/accounts.py", *SERVER_ADDITIONS)
+BACKEND_942 = (*LEGACY_BACKEND, "routes/accounts.py", *SERVER_ADDITIONS)
+BACKEND = (*BACKEND_942, "routes/managed_engine_chat.py")
+
+
+def backend_modules(tag):
+    """Keep the original file order for previously published build markers."""
+    match = re.match(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-|$)", tag)
+    version = tuple(map(int, match.groups())) if match else ()
+    if version >= (0, 1, 943):
+        return BACKEND
+    return BACKEND_942 if version >= (0, 1, 942) else LEGACY_BACKEND
 
 
 def server_release(tag):
-    match = re.match(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-|$)", tag)
-    return bool(match and tuple(map(int, match.groups())) >= (0, 1, 942))
+    return backend_modules(tag) != LEGACY_BACKEND
 
 
-def backend_identity(src):
+def backend_identity(src, modules=BACKEND):
     """Include the actual Python files, even when reusing an existing Desktop EXE."""
     digest = hashlib.sha256()
-    for name in BACKEND:
+    for name in modules:
         file = src / "studio/backend" / name
         digest.update(name.encode() + b"\0" + hashlib.sha256(norm(file.read_bytes())).digest())
     return digest.digest()
@@ -114,10 +123,20 @@ def known_power_backend(release, name, data):
             "utils/energy_usage.py": "8d3100d624400ee8436cb4743e81775db6370d7765754a55e8080914bd9ed970",
             "utils/gpu_power.py": "e15ef34d829739566de37a8aa73da451b0a15df28c512407e76537cea12d4cda",
         }
+        # 9575e6afe shipped the stock managed chat route. Check that route
+        # against the release tag, never against a local backup or this list.
+        before_managed_chat = {
+            "main.py": "7b59b9840d0b19a1c868e620153a3a4a8112fd39afd7e0cc4614ccc42abe7934",
+            "routes/inference.py": "17ee96212ca72d4919bf99462d097caa94d01ba1ce488cbbc75ef34b61af3352",
+            "core/inference/api_monitor.py": "f97aeeb827bf776f8261bcbfb057af20260d6c8d7b44a556cabcdd7d89fb81f7",
+            "utils/energy_math.py": "e6efd8d2fb897bf3aeda59706d29efc24b239e95f9577bc827be3ca9a71b2c12",
+            "utils/energy_service.py": "50da6cd6e49ae5f36bd07846bb9ad14020735ba77b0e3ff4fd9f5ad65930b6e4",
+            "utils/energy_usage.py": "5fdfaacdead5efa71fb834ff33b6e6dc43837c21c9a9ee229b29406be99db324",
+        }
         digest = hashlib.sha256(norm(data)).hexdigest()
         return digest in (
             coverage.get(name), previous.get(name), recovery.get(name), before_atomic_poll.get(name),
-            before_clock_and_archive.get(name),
+            before_clock_and_archive.get(name), before_managed_chat.get(name),
         )
     if release == "0.1.942-beta":
         # Accept only reviewed 942 modules at their original paths.
@@ -180,7 +199,7 @@ def install():
     before = {app: app.read_bytes()}
     changes = {app: built} if before[app] != built.read_bytes() else {}
     server = server_release("v" + release)
-    for rel in (BACKEND if server else LEGACY_BACKEND):
+    for rel in backend_modules("v" + release):
         target = studio / "backend" / rel
         src = root / "studio/backend" / rel
         if not src.is_file() or src.is_symlink():
