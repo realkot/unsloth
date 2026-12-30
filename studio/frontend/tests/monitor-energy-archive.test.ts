@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  type Archive, type ArchivePage, archiveCsv, allDates, checkPage, validDates,
+  type Archive, type ArchivePage, archiveCsv, allDates, canReadArchiveDay, checkPage, validDates,
 } from "../src/features/monitor/energy-archive.ts";
 
 const archive: Archive = {
@@ -78,6 +78,22 @@ test("archived activity requires output tokens and active seconds, independent o
   Object.assign(day,{incomplete:"false"});
   assert.throws(()=>checkPage(page, archive, allDates, 0),/server/);
 });
+test("a damaged session still allows validated archived activity, never unknown totals", () => {
+  const page = rows(0, 1);
+  const day = page.days[0];
+  assert.ok(canReadArchiveDay(day));
+  day.damaged = true;
+  assert.equal(canReadArchiveDay(day), false);
+  day.knownTotals = true;
+  checkPage(page, archive, allDates, 0);
+  assert.ok(canReadArchiveDay(day)); // The summary has no user rows yet.
+  day.rows = [{ kind: "user", label: "Ada", tokens: 15, seconds: 1 }];
+  day.incomplete = true;
+  checkPage(page, archive, allDates, 0);
+  assert.ok(canReadArchiveDay(day));
+  day.rows[0].tokens = -1;
+  assert.throws(() => checkPage(page, archive, allDates, 0), /server/);
+});
 test("CSV cannot combine revoked, corrupt, incomplete or repeated archive pages", async () => {
   for (const change of [
     (page: ArchivePage) => ({...page,revision:4}),
@@ -138,4 +154,24 @@ test("a damaged day on a later page flags earlier CSV rows without dropping them
   assert.equal(lines.length, 102);
   assert.ok(lines.every(row => row.split(",").length === 11));
   assert.ok(lines[1].endsWith(",false") && lines[101].endsWith(",true"));
+});
+
+
+test("CSV advances by date through sparse pages and rejects a reversed page", async () => {
+  const first = rows(0, 101);
+  first.days[99].day = "2024-03-01";
+  const last = rows(100, 101);
+  last.days[0].day = "2024-02-18";
+  const ranges: string[] = [];
+  const csv = await archiveCsv(archive, allDates, async (offset, remaining) => {
+    ranges.push(remaining.last);
+    return offset ? last : first;
+  });
+  assert.deepEqual(ranges, ["9999-12-31", "2024-02-29"]);
+  assert.equal((await csv.text()).trim().split("\r\n").length, 102);
+  await assert.rejects(archiveCsv(archive, allDates, async () => {
+    const page = rows(0, 2);
+    page.days.reverse();
+    return page;
+  }));
 });
