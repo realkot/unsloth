@@ -151,10 +151,16 @@ def _isolated_paths() -> list:
 
 
 def _test_files() -> list:
-    return sorted(str(path.relative_to(REPO_ROOT)) for path in _TESTS_DIR.rglob("test_*.py"))
+    # Workflow roots and --deselect paths use forward slashes on every host.
+    return sorted(path.relative_to(REPO_ROOT).as_posix() for path in _TESTS_DIR.rglob("test_*.py"))
 
 
 class TestEveryTestFileLandsInExactlyOneShard:
+    def test_composed_moe_has_one_owner_outside_the_slow_glob(self):
+        # The file root must win exactly once, including on Windows checkouts.
+        path = next(p for p in _test_files() if p.endswith("test_moe_pp_composed_trainers_gloo.py"))
+        assert _claiming_shards(path, _shards()) == ["rest-5"]
+
     def test_no_file_is_dropped_or_run_twice(self):
         shards = _shards()
         isolated = _isolated_paths()
@@ -410,7 +416,7 @@ class TestTheDistributedWorkflowSeesWhatItsTestsRead:
                 candidate = base.joinpath(*parts)
                 for found in (candidate.with_suffix(".py"), candidate / "__init__.py"):
                     if parts and found.is_file():
-                        return str(found.relative_to(REPO_ROOT))
+                        return found.relative_to(REPO_ROOT).as_posix()
             return None
 
         seen, queue = set(), list(start)
