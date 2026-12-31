@@ -3066,7 +3066,15 @@ def expert_shard_problem(
     if not isinstance(E, int) or isinstance(E, bool) or E < 2:
         return "the experts module has no integer num_experts"
     try:
-        names = tuple(inspect.signature(type(leaf).forward).parameters)[1:]
+        params = list(inspect.signature(type(leaf).forward).parameters.values())[1:]
+        # A wrapper may accept trailing *args and **kwargs. _expert_call_args
+        # still rejects calls that actually supply any extra arguments.
+        while params and params[-1].kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            params.pop()
+        names = tuple(p.name for p in params)
     except (TypeError, ValueError):
         names = ()
     if tuple(_EXPERT_CALL_ALIASES.get(n, n) for n in names) != _EXPERT_CALL:

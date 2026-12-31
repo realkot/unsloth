@@ -145,6 +145,39 @@ def test_a_model_ep_shards_is_not_refused_and_no_ep_asks_nothing():
     assert caps.query_from(ParallelLayout(1, 2, 2, False), None, jetmoe).ep_blocker == ""
 
 
+def test_expert_wrapper_can_accept_extra_arguments_but_sharded_calls_cannot(monkeypatch):
+    from unsloth.models import tp_native
+
+    class Experts(torch.nn.Module):
+        def forward(self, hidden_states, top_k_index, top_k_weights, *args, **kwargs):
+            return hidden_states
+
+    block = torch.nn.Module()
+    block.experts = Experts()
+    block.experts.num_experts = 4
+    block.experts.gate_up_proj = torch.nn.Parameter(torch.empty(4, 8, 8))
+    assert tp_native.expert_shard_problem(block, 2) is None
+    assert tp_native._expert_call_args((1, 2, 3), {}) == [1, 2, 3]
+    assert tp_native._expert_call_args((1, 2, 3, 4), {}) is None
+    assert tp_native._expert_call_args((1, 2, 3), {"mask": 4}) is None
+
+    def extra(
+        self,
+        hidden_states,
+        top_k_index,
+        top_k_weights,
+        mask = None,
+    ):
+        return hidden_states
+
+    def variadic(self, *args, **kwargs):
+        return args[0]
+
+    for unsupported in (extra, variadic):
+        monkeypatch.setattr(Experts, "forward", unsupported)
+        assert "experts forward takes" in tp_native.expert_shard_problem(block, 2)
+
+
 def test_swapped_expert_lora_factors_shard_under_ep_and_stay_replicated_under_tp(monkeypatch):
     # zoo flags these experts' LoRA factors as swapped: ep shards them, tp keeps them whole.
     from unsloth.models import tp_native
