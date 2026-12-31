@@ -85,6 +85,9 @@ if rank == 0:
         optim = type(getattr(trainer.optimizer, "optimizer", trainer.optimizer)).__name__.lower(),
     )))
 if dist.is_initialized():
+    # os._exit bypasses the writer's store guard. Let every rank finish reading
+    # the final save result before rank zero shuts down its TCPStore.
+    dist.barrier()
     dist.destroy_process_group()
 sys.stdout.flush()
 sys.stderr.flush()

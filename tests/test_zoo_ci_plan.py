@@ -335,10 +335,12 @@ def test_the_recorder_names_a_test_file_outside_the_recorded_checkout(tmp_path):
             (folder / name).parent.mkdir(parents = True, exist_ok = True)
             (folder / name).write_text(text)
     start = f"import ran_record; ran_record.start({str(out)!r}, {str(repo)!r}); import pytest; raise SystemExit(pytest.main(['-q', '-p', 'zoo_ran_record', '-p', 'no:cacheprovider', 'tests']))"
-    paths = (repo, ROOT / "tests" / "_shared", ROOT / ".github" / "scripts")
+    # Keep pytest on the import path, but do not load CI's zz_ran_record.pth.
+    # Its checkout and output directory would win the first start() in this child.
+    paths = (repo, ROOT / "tests" / "_shared", ROOT / ".github" / "scripts", *sys.path)
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths)), "PYTEST_ADDOPTS": ""}
     env.pop("PYTEST_CURRENT_TEST", None)
-    subprocess.run([sys.executable, "-c", start], cwd = zoo, env = env, check = True)
+    subprocess.run([sys.executable, "-S", "-c", start], cwd = zoo, env = env, check = True)
     sys.path.insert(0, str(ROOT / "tests" / "_shared"))
     import ran_record
 
