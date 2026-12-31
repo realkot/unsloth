@@ -308,7 +308,8 @@ def _launch(out, name, world, layout, args):
     )
     if "keep" in args[3]:
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
-    if "bf16" in args[3]:
+    # The low-precision loader requests BF16 weights. The CPU probe is cached at import.
+    if any(precision in args[3] for precision in ("bf16", "fp8", "int8")):
         env["UNSLOTH_CPU_BF16"] = "1"
     if "fp32" in args[3]:  # 4-bit experts compute in bfloat16 otherwise
         env["UNSLOTH_CPU_BF16"] = "0"

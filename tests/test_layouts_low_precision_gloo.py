@@ -15,6 +15,18 @@ from _ep_layout_runs import _PROBE, _needs_fused_experts, _run, _tokenizer, pyte
 _VOCAB = 151936  # Transformers gives a qwen3moe file without a token list this vocabulary
 
 
+@pytest.mark.parametrize(
+    "mode, expected", [("fp8-noaux", "1"), ("int8-noaux", "1"), ("plain", None), ("fp32", "0")]
+)
+def test_cpu_precision_at_probe_start(tmp_path, mode, expected):
+    # Unsloth queries and caches CPU capabilities before the low precision loader runs.
+    (tmp_path / "probe.py").write_text(
+        "import json, os, pathlib\n"
+        "pathlib.Path('probe.0.json').write_text(json.dumps(os.getenv('UNSLOTH_CPU_BF16')))\n"
+    )
+    assert _run(tmp_path, "probe", 1, mode = mode) == [expected]
+
+
 @pytest.fixture(scope = "module")
 def work(tmp_path_factory):
     import torch
