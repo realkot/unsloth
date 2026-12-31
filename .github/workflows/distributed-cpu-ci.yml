@@ -154,8 +154,11 @@ jobs:
             split: 2/2
             selection: >-
               tests/test_fsdp2_native_[!abcdefghijklmnopqr]*.py
+          # Each worker starts several ranks. Four workers repeatedly timed out
+          # during the Gemma 3n checkpoint comparison on hosted CPU runners.
           - shard: gloo-1
             split: 1/3
+            workers: 2
             selection: >-
               tests/test_[!cdefilmpstu]*gloo*.py
               tests/test_c[!p]*gloo*.py
@@ -165,6 +168,7 @@ jobs:
               tests/test_po*gloo*.py
           - shard: gloo-2
             split: 2/3
+            workers: 2
             selection: >-
               tests/test_[!cdefilmpstu]*gloo*.py
               tests/test_c[!p]*gloo*.py
@@ -174,6 +178,7 @@ jobs:
               tests/test_po*gloo*.py
           - shard: gloo-3
             split: 3/3
+            workers: 2
             selection: >-
               tests/test_[!cdefilmpstu]*gloo*.py
               tests/test_c[!p]*gloo*.py
