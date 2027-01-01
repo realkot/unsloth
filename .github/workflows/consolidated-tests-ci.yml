@@ -2230,6 +2230,27 @@ jobs:
           if path.exists() and (source := path.read_text()).count(old) == 1:
               print("::notice::Zoo GGUF test: preserve placeholder indices but exclude symbolic sizes from dtype checks")
               path.write_text(source.replace(old, new))
+          # Older TRL defaults apply assistant masks even to explicit labels.
+          # The seq2seq case needs its actual collator, independent of TRL defaults.
+          path = Path("tests/test_fix_untrained_tokens_shared_output_rows.py")
+          if path.exists():
+              source = path.read_text()
+              start = 'def test_seq2seq_uses_explicit_labels(tokenizer, caplog):'
+              helper = 'def _said(model, tokenizer, rows, caplog):'
+              trainer = 'SimpleNamespace(_unsloth_model_ref = model), data, tokenizer, args'
+              call = '_said(_lora(_model()), tokenizer, [row], caplog)'
+              if all(source.count(key) == 1 for key in (start, helper, trainer)):
+                  before, case = source.split(start)
+                  case, after = case.split("\n\n", 1)
+                  if call in case and "collator" not in case:
+                      print("::notice::Use an explicit DataCollatorForSeq2Seq in Zoo's seq2seq test")
+                      case = '\n    from transformers import DataCollatorForSeq2Seq' + case.replace(
+                          call, call[:-1] + ", DataCollatorForSeq2Seq(tokenizer))"
+                      )
+                      source = before + start + case + "\n\n" + after
+                      source = source.replace(helper, helper[:-2] + ", collator = None):")
+                      source = source.replace(trainer, trainer.replace("model)", "model, data_collator = collator)"))
+                      path.write_text(source)
           PY
 
       - name: Point Inductor at a restorable cache dir

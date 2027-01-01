@@ -21,6 +21,8 @@ RUN = r"""
 import json, os, sys
 import torch
 torch.set_num_threads(1)
+if os.environ.get("TEST_REPRODUCIBLE_CPU") == "1":
+    torch.backends.mkldnn.enabled = False
 import unsloth
 from unsloth import FastLanguageModel, FastModel
 from datasets import Dataset

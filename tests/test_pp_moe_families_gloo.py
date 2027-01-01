@@ -209,8 +209,10 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
     }[mode]
     wrapper = str(int(family not in (*TEXT_MODELS, *MOE)))
     extra = dict(TEST_WRAPPER = wrapper, TEST_ROWS = "80", TEST_ARGS = json.dumps(args))
-    # AVX2 rounding compounds over packed steps (upstream #29579). Keep strict parity bounds.
-    if family in ("gemma4", "muse_spark"):
+    # Use reproducible FP32 CPU kernels across different packed shapes (upstream #29579).
+    if family == "muse_spark":
+        extra.update(MKL_CBWR = "COMPATIBLE", TEST_REPRODUCIBLE_CPU = "1")
+    if family == "gemma4":
         extra["TEST_DTYPE"] = "float64"
     packs = family in ("gemma4", "muse_spark", *MOE)
     aux = not packs and mode == "padding_free"
