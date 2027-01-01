@@ -156,6 +156,10 @@ def _scenario(
 
 
 def _worker(rank, port, out):
+    # Only this spawned worker replaces torch.compile with a recorder.
+    # The CPU workflow disables compilation globally, bypassing that recorder.
+    os.environ.pop("UNSLOTH_COMPILE_DISABLE", None)
+    os.environ.pop("UNSLOTH_BLOCK_COMPILE", None)
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
     dist.init_process_group("gloo", rank = rank, world_size = 2)
     bc, res = _stub(_load("_ublock_compile_cg_auto_pp")), {}
