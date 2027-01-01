@@ -505,8 +505,12 @@ def test_block_compile_left_on_by_default_runs_eager_where_only_eager_is_proven(
 
 def _start_context_parallel(monkeypatch, size, world, fsdp2, model):
     """What SFTTrainer, DPOTrainer and GRPOTrainer call first."""
-    from unsloth import context_parallel, fsdp2_launch
+    import importlib
+    from unsloth import context_parallel
 
+    # Patch the module used by the local import inside _refuse_model_parallel_cp.
+    # A previous standalone load can leave the package attribute pointing at an older module.
+    fsdp2_launch = importlib.import_module("unsloth.fsdp2_launch")
     caps, _ = _query()
     for name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_EP_SIZE"):
         monkeypatch.delenv(name, raising = False)

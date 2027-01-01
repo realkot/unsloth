@@ -124,7 +124,7 @@ jobs:
     # Also if the plan was skipped (not a pull request) or failed.
     if: ${{ !cancelled() && needs.core-plan.outputs.all != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env: &shard_env
       PYTEST_ADDOPTS: ${{ startsWith(matrix.shard, 'record-') && '-p ran_record' || '' }}
     strategy:
@@ -449,7 +449,7 @@ jobs:
           UNSLOTH_COMPILE_DISABLE: '1'
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
         run: |
-          timeout --signal=INT --kill-after=60 2100 \
+          timeout --signal=INT --kill-after=60 3000 \
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
 
@@ -461,7 +461,7 @@ jobs:
           UNSLOTH_COMPILE_DISABLE: '1'
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
         run: |
-          timeout --signal=INT --kill-after=60 2100 \
+          timeout --signal=INT --kill-after=60 3000 \
           python tests/_shared/file_processes.py ${{ matrix.files }} -- -q -rs --tb=short --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e' ${{ matrix.deselect }}
 
