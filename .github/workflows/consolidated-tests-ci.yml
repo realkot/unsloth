@@ -2218,6 +2218,20 @@ jobs:
           torch-spec: ${{ matrix.combo.torch_spec }}
           unsloth-zoo-ref: ${{ env.UNSLOTH_ZOO_REF }}
 
+      - name: Handle symbolic dimensions in the Zoo GGUF graph test (fork only)
+        if: github.repository == 'realkot/unsloth'
+        working-directory: ${{ runner.temp }}/unsloth-zoo
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("tests/test_gguf_table_graph_cache_key.py")
+          old = 'if n.meta["val"].dtype == torch.int8]'
+          new = 'if not isinstance(n.meta["val"], torch.SymInt) and n.meta["val"].dtype == torch.int8]'
+          if path.exists() and (source := path.read_text()).count(old) == 1:
+              print("::notice::Zoo GGUF test: preserve placeholder indices but exclude symbolic sizes from dtype checks")
+              path.write_text(source.replace(old, new))
+          PY
+
       - name: Point Inductor at a restorable cache dir
         id: inductor-stack
         run: |
