@@ -715,12 +715,15 @@ def test_stop_kills_the_running_render(engine, monkeypatch):
 
     worker = threading.Thread(target = run)
     worker.start()
-    _wait(lambda: engine.backend._gen.get("step") == 1)
-    progress = engine.backend.generate_progress()
-    assert progress["total_steps"] == 3 and progress["eta_seconds"] > 0
-    assert str(progress.get("preview", "")).startswith("data:image/webp;base64,")
-    cancel.set()
-    worker.join(timeout = 15)
+    try:
+        # The progress line and preview file arrive independently.
+        _wait(lambda: engine.backend._gen.get("step") == 1 and engine.backend._gen.get("preview"))
+        progress = engine.backend.generate_progress()
+        assert progress["total_steps"] == 3 and progress["eta_seconds"] > 0
+        assert str(progress.get("preview", "")).startswith("data:image/webp;base64,")
+    finally:
+        cancel.set()
+        worker.join(timeout = 15)
     assert not worker.is_alive() and errors == [v.VIDEO_CANCELLED_MSG]
 
 

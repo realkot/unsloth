@@ -4120,6 +4120,14 @@ def test_idle_reload_uses_the_settings_row_a_picked_file_was_launched_with(
 def test_another_account_reloads_a_picked_file_with_its_own_lookup(
     tmp_path, monkeypatch, owner_row, guest_row, expected
 ):
+    # The fake worker is unloaded before replay. Do not inherit a GPU claim
+    # from an unrelated test when checking the guest's saved settings.
+    from core.inference import gpu_arbiter
+
+    monkeypatch.setattr(gpu_arbiter, "_owner", None)
+    monkeypatch.setattr(gpu_arbiter, "_owner_account", None)
+    monkeypatch.setattr(gpu_arbiter, "_residents", {})
+    monkeypatch.setattr(gpu_arbiter, "_accounts", {})
     snapshot = _cached_revisions(tmp_path, monkeypatch, only = ()) / "only"
     picked = snapshot / f"{'checkpoint/' if 'checkpoint' in owner_row else ''}model-Q4_K_M.gguf"
     picked.parent.mkdir(exist_ok = True)
@@ -14531,25 +14539,13 @@ def test_a_stale_idle_reload_stash_diverts_a_refusal_into_a_reload(monkeypatch):
         downloaded = ("org/A-GGUF", "unsloth/whisper-tiny"),
     )
 
-    def _load_model(config = None, **_kw):
-        asked.append(getattr(config, "model_name", None) or config)
+    # Observe the request before resolving a remote repo or inspecting the local cache.
+    async def record_load(request, *args, **kwargs):
+        asked.append(request.model_path)
         raise _Reached()
 
-    monkeypatch.setattr(
-        inference_route,
-        "get_inference_backend",
-        lambda: type(
-            "_B",
-            (),
-            {"active_model_name": None, "models": {}, "load_model": staticmethod(_load_model)},
-        )(),
-    )
+    monkeypatch.setattr(inference_route, "_load_model_impl", record_load)
     kw._last_unloaded_model = ("unsloth/Idle-GGUF", "Q4_K_M", "unsloth/Idle-GGUF")
-    import utils.models.model_config as model_config
-
-    monkeypatch.setattr(
-        model_config, "detect_gguf_model_remote", lambda identifier, hf_token = None: None
-    )
 
     with pytest.raises(Exception):
         asyncio.run(

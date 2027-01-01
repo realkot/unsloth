@@ -516,6 +516,12 @@ def test_the_lists_name_files_that_exist():
     assert not gone, f"renamed or deleted, update .github/scripts/backend_ci_plan.py: {gone}"
 
 
+def test_indirect_package_import_runs_all_backend_shards():
+    # A worker may import the package through a shared dependency before a test names it.
+    assert plan.areas(["unsloth/__init__.py"]) is None
+    assert plan.areas(["unsloth/unrelated_leaf.py"]) == {"unsloth"}
+
+
 def test_unsloth_files_the_backend_names_by_path_run_every_shard(tmp_path, monkeypatch):
     found = plan.loaded_by_the_backend()
     by_path = {

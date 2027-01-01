@@ -157,9 +157,10 @@ def _test_files() -> list:
 
 class TestEveryTestFileLandsInExactlyOneShard:
     def test_composed_moe_has_one_owner_outside_the_slow_glob(self):
-        # The file root must win exactly once, including on Windows checkouts.
-        path = next(p for p in _test_files() if p.endswith("test_moe_pp_composed_trainers_gloo.py"))
-        assert _claiming_shards(path, _shards()) == ["rest-5"]
+        # Both modules belong to the dedicated distributed split, never a rest shard.
+        for module in ("test_moe_pp_trainers_gloo.py", "test_moe_pp_composed_trainers_gloo.py"):
+            path = next(p for p in _test_files() if p.endswith(module))
+            assert _claiming_shards(path, _shards()) == ["split: tests/test_moe_pp*gloo*.py"]
 
     def test_no_file_is_dropped_or_run_twice(self):
         shards = _shards()
