@@ -2,15 +2,13 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import datetime
-import importlib.util
 import os
 import sys
-from pathlib import Path
 
 import pytest
 import torch
 
-_ROOT = Path(__file__).resolve().parents[1]
+from tests._fsdp2_save_loader import _load
 
 fsdp_mod = pytest.importorskip("torch.distributed.fsdp")
 if not hasattr(fsdp_mod, "fully_shard"):
@@ -23,14 +21,6 @@ if (
     pytest.skip("needs torch.distributed with gloo", allow_module_level = True)
 
 WORLD = 2
-
-
-def _load(name):
-    path = _ROOT / "unsloth" / "models" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"_unsloth_{name}_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _sharded_nf4(m):
