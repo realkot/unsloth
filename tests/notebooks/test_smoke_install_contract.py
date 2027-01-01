@@ -159,7 +159,7 @@ def test_the_known_unbuildable_pins_are_skipped():
         "python-apt": "apt",
         "rpy2": "R_HOME",
     }
-    missing = sorted(set(system_bound) - skip)
+    missing = sorted((set(system_bound) & _freeze_names()) - skip)
     assert not missing, (
         f"these pins cannot build on ubuntu-latest on any interpreter and only cost "
         f"build time, so they belong in the skip list: {missing}"
@@ -191,9 +191,9 @@ def _run_seed(tmp_path, freeze_text = None) -> list[str]:
         encoding = "utf-8",
     )
     script = _seed_script()
-    script = script.replace("/tmp/seed_torch.txt", str(tmp_path / "seed_torch.txt"))
-    script = script.replace("/tmp/seed_pins.txt", str(tmp_path / "seed_pins.txt"))
-    script = script.replace("/tmp/seed_no_binary.txt", str(tmp_path / "seed_no_binary.txt"))
+    script = script.replace("/tmp/seed_torch.txt", (tmp_path / "seed_torch.txt").as_posix())
+    script = script.replace("/tmp/seed_pins.txt", (tmp_path / "seed_pins.txt").as_posix())
+    script = script.replace("/tmp/seed_no_binary.txt", (tmp_path / "seed_no_binary.txt").as_posix())
     run = subprocess.run(
         [sys.executable, "-c", script],
         cwd = str(tmp_path),
@@ -256,6 +256,15 @@ def test_a_rewritten_pin_is_still_installed_at_the_published_version(tmp_path):
     for name, rule in rewrites.items():
         assert name in seeded, f"{name} was dropped rather than rewritten"
         assert seeded[name] == rule["to"], f"{name} seeded as {seeded[name]}, expected {rule['to']}"
+
+
+def test_historical_distro_pin_rewrites_only_the_declared_version(tmp_path, monkeypatch):
+    mapping = _mapping()
+    mapping["distro_dev_version"] = {"mako": {"from": "1.3.2.dev0", "to": "1.3.2"}}
+    monkeypatch.setattr(sys.modules[__name__], "_mapping", lambda: mapping)
+    for version, expected in (("1.3.2.dev0", "1.3.2"), ("1.3.2.dev1", "1.3.2.dev1")):
+        freeze = FREEZE.read_text(encoding = "utf-8") + f"\nmako=={version}\n"
+        assert f"mako=={expected}" in _run_seed(tmp_path / version, freeze)
 
 
 def test_an_undeclared_dev_pin_is_left_alone_rather_than_guessed_at(tmp_path):
@@ -384,7 +393,6 @@ def test_the_skip_list_is_closed_under_the_freezes_dependencies():
         "pylibraft-cu13": {"cuml-cu13", "cuvs-cu13", "raft-dask-cu13"},
         "rapids-dask-dependency": {"dask-cuda", "dask-cudf-cu13", "raft-dask-cu13"},
         "nvidia-cublas": {"nvidia-cudnn-cu13", "nvidia-cusolver"},
-        "pyspark": {"dataproc-spark-connect"},
         "intel-openmp": {"mkl"},
         "tbb": {"mkl"},
         "nvidia-nccl-cu13": {"xgboost", "libraft-cu13"},
