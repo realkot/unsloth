@@ -438,10 +438,17 @@ def test_the_default_run_is_supported(mode, memory, compile):
         assert status == "supported" and "test_pp_moe_checkpoint_gloo" in cell.parity, (kw, cell)
 
 
+@pytest.mark.parametrize("kw", [{"pp": 3}, {"pp": 4, "mode": "qlora"}])
+def test_supported_moe_stage_counts(kw):
+    caps, query = _query(**kw)
+    caps.check(query)
+    assert caps.cell_status(query)[0] == "supported"
+
+
 def test_what_no_run_covers_stays_refused():
     for kw in (
-        {"pp": 3},
-        {"pp": 4, "mode": "qlora"},
+        {"pp": 5},
+        {"pp": 3, "compile": "block"},
         {"compile": "block", "torch": (2, 12)},
         {"family": "glm4_moe"},
         {"mode": "full", "pp": 4},
