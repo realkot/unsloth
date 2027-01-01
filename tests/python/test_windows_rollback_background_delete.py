@@ -182,11 +182,17 @@ def test_a_stopped_delete_is_swept_by_the_next_run(tmp_path: Path, shell: str):
 
     # The deleter is in the installer's job; a job closed with kill-on-close stops it like this.
     script = (
-        COMMIT
-        + """
+        """
+$before = @(Get-ChildItem -LiteralPath $StudioHome -Directory -Force -Name)
+"""
+        + COMMIT
+        + r"""
 $parked = @(Get-ChildItem -LiteralPath $StudioHome -Directory -Force |
-    Where-Object { $_.Name -like 'unsloth_studio.rollback.2026*' })
-$deleterPid = [int]($parked[0].Name -split '\\.')[-1]
+    Where-Object { $_.Name -notin $before -and $_.Name -match '^unsloth_studio[.]rollback[.][0-9]{14}[.][1-9][0-9]*$' })
+if ($parked.Count -ne 1) { throw "Expected one new rollback directory" }
+$deleterPid = [int]($parked[0].Name.Split('.')[-1])
+$child = Get-CimInstance Win32_Process -Filter "ProcessId = $deleterPid AND ParentProcessId = $PID"
+if ($child.Name -ne 'powershell.exe') { throw "Expected this installer's background deleter" }
 Stop-Process -Id $deleterPid -Force
 Wait-Process -Id $deleterPid -Timeout 30 -ErrorAction SilentlyContinue
 Write-Output ("MARK parked=" + $parked[0].FullName)
