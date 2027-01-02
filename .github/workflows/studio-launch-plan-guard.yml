@@ -112,3 +112,18 @@ jobs:
       - name: Golden launch table
         working-directory: studio/backend
         run: python -m pytest tests/test_launch_plan_guard.py -k golden_launch_table -v --tb=short -p no:cacheprovider
+
+      - name: Save candidate launch fixtures for review after release drift
+        if: failure() && github.repository == 'realkot/unsloth' && matrix.newest == 'llama.cpp release'
+        run: |
+          set -eu
+          git diff --quiet -- studio/backend/tests/fixtures/launch_plan/release.json && exit 0
+          python studio/backend/tests/_launch_plan_harness.py --regen
+          git diff -- studio/backend/tests/fixtures/launch_plan/{release.json,golden.txt} > "$RUNNER_TEMP/launch-fixtures.patch"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: failure() && github.repository == 'realkot/unsloth' && matrix.newest == 'llama.cpp release'
+        with:
+          name: launch-fixtures
+          path: ${{ runner.temp }}/launch-fixtures.patch
+          retention-days: 3
