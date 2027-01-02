@@ -450,6 +450,8 @@ jobs:
               "tests/diffusion/test_diffusion_distributed_device_map.py": ["trl-internal-testing/tiny-DiffusionGemmaForBlockDiffusion"],
               "tests/test_padding_side_after_sft.py": [gemma],
               "tests/test_padding_side_after_evaluate.py": [gemma, "trl-internal-testing/tiny-Qwen3ForCausalLM"],
+              "tests/test_rows_a_run_reads.py": ["hf-internal-testing/tiny-random-LlamaForCausalLM"],
+              "tests/test_own_collator.py": ["trl-internal-testing/tiny-Qwen3ForCausalLM"],
               "tests/test_speech_encoder_padding.py": [
                   "hf-internal-testing/tiny-random-T5ForConditionalGeneration",
                   "hf-internal-testing/tiny-random-BertForSequenceClassification",
@@ -494,7 +496,7 @@ jobs:
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
         run: |
           timeout --signal=INT --kill-after=60 3000 \
-          python tests/_shared/file_processes.py ${{ matrix.files }} -- -q -rs --tb=short --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+          python tests/_shared/file_processes.py -n ${{ contains(matrix.files, 'tests/test_rows_a_run_reads.py') && 2 || 4 }} ${{ matrix.files }} -- -q -rs --tb=short --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e' ${{ matrix.deselect }}
 
       - name: Pack the record

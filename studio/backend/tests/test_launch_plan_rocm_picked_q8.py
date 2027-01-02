@@ -57,7 +57,11 @@ def plans(tmp_path_factory):
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     return plan.plan_variants(
         tmp_path_factory.mktemp("picked_q8"),
-        [(cells, {}, release), (cells, {SWITCH: "0"}, release)],
+        [
+            (cells, {}, release),
+            (cells, {SWITCH: "0"}, release),
+            (cells, {SWITCH: "0", "UNSLOTH_HIP_FA_256_Q8": "0"}, release),
+        ],
         PROFILES,
     )
 
@@ -65,7 +69,7 @@ def plans(tmp_path_factory):
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("name", RAISED)
 def test_long_prompts_are_read_in_larger_parts_at_the_same_context(plans, model, name):
-    (on, off), cid = plans, _cell(model, name)
+    (on, off, both_off), cid = plans, _cell(model, name)
     now, was = on[cid][2], off[cid][2]
     ubatch = RAISED[name][1]
     if model.endswith("iq3xxs") and name != "auto":
@@ -77,11 +81,14 @@ def test_long_prompts_are_read_in_larger_parts_at_the_same_context(plans, model,
     for flag in ("-c", "--parallel", "--spec-type", "--spec-draft-n-max", "--cache-type-k"):
         assert plan.flag(now, flag) == plan.flag(was, flag), flag
     assert all(on[cid][0]["env_added"].get(env) == "1" for env in MASK)
-    assert not any(env in off[cid][0]["env_added"] for env in MASK)
+    # The new Q8 grouped prompt kernel also requests the compact mask, independently of ubatch.
+    assert off[cid][0]["env_added"]["GGML_HIP_FA_256_Q8"] == "1"
+    assert all(off[cid][0]["env_added"].get(env) == "1" for env in MASK)
+    assert not any(env in both_off[cid][0]["env_added"] for env in (*MASK, "GGML_HIP_FA_256_Q8"))
 
 
 def test_every_other_launch_stays(plans):
-    on, off = plans
+    on, off, _ = plans
     raised = {_cell(m, p) for m in MODELS for p in RAISED}
     for cid in set(on) - raised:
         assert on[cid][1:] == off[cid][1:], cid
