@@ -218,11 +218,16 @@ def merge(net, base, delta):
     shares.append(float((change * delta).sum() / delta.square().sum()))
 
 
+# A thread may resolve the bound method before another thread installs the merge patch.
+late, late_base, late_delta = model()
+pending = late.base_model._unload_and_optionally_merge
 threads = [threading.Thread(target = merge, args = model()) for _ in range(3)]
 for thread in threads:
     thread.start()
 for thread in threads:
     thread.join()
+change = pending(merge = True)[0].weight.detach().float() - late_base
+shares.append(float((change * late_delta).sum() / late_delta.square().sum()))
 print("PROBE " + json.dumps(shares))
 """
 
@@ -250,6 +255,6 @@ def test_the_cpu_backend_keeps_a_light_lora(gguf):
     lines = [line for line in out.stdout.splitlines() if line.startswith("PROBE ")]
     assert lines, out.stdout[-2000:] + out.stderr[-4000:]
     shares = json.loads(lines[0][6:])
-    assert len(shares) == 3 and all(0.95 < share < 1.05 for share in shares), (
+    assert len(shares) == 4 and all(0.95 < share < 1.05 for share in shares), (
         out.stdout[-3000:] + out.stderr[-3000:]
     )

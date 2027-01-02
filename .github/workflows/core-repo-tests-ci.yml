@@ -458,7 +458,8 @@ jobs:
           for repo in sorted({repo for name in os.environ["SELECTED_FILES"].split() for repo in fixtures.get(name, [])}):
               for attempt in range(3):
                   try:
-                      snapshot_download(repo, max_workers=2, allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt", "*.jinja", "pytorch_model*.bin"])
+                      # Hub validates the complete snapshot on HTTP 429, including README and metadata.
+                      snapshot_download(repo, max_workers=2)
                       break
                   except Exception:
                       if attempt == 2:
