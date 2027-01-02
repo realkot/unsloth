@@ -171,8 +171,8 @@ def test_cp_x_pp_refuses_what_cp_refuses(tmp_path):
     # Generic Ulysses supports sliding windows. Ring rejects them, and PP rejects Ring
     # at layout validation, before it inspects the attention layers.
     for layout, world, reason in (
-        ("cp=2,cp_backend=ring", 2, "does not support sliding_attention layers"),
-        ("pp=2,cp=2,cp_backend=ring", 4, "the ring backend"),
+        ("cp=2,cp_backend=ring", 2, "ring context parallel on sliding window"),
+        ("pp=2,cp=2,cp_backend=ring", 4, "cp x pp: .*the ring backend"),
     ):
         with pytest.raises(AssertionError, match = reason):
             train(str(tmp_path), f"refused{world}", path, layout, world, trainer = "sft", four = True)
