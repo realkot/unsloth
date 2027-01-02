@@ -221,64 +221,65 @@ jobs:
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
+          # Gemma 4 CP can launch four ranks per test and exceed the host RAM in pairs.
           - shard: gloo-cp-files-1
             split: 1/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-2
             split: 2/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-3
             split: 3/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-4
             split: 4/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-5
             split: 5/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-6
             split: 6/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-7
             split: 7/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-8
             split: 8/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-9
             split: 9/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-10
             split: 10/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-11
             split: 11/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-12
             split: 12/12
-            workers: 2
+            workers: 1
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-tp-env-1

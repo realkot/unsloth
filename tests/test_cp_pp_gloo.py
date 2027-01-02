@@ -168,8 +168,13 @@ def test_cp_x_pp_refuses_what_cp_refuses(tmp_path):
     pytest.importorskip("bitsandbytes")
     path = str(tmp_path / "model")
     checkpoint("gemma3_text", path, hidden_size = 128, head_dim = 32)
-    for layout, world in (("cp=2", 2), ("pp=2,cp=2", 4)):
-        with pytest.raises(AssertionError, match = "does not support sliding_attention layers"):
+    # Generic Ulysses supports sliding windows. Ring rejects them, and PP rejects Ring
+    # at layout validation, before it inspects the attention layers.
+    for layout, world, reason in (
+        ("cp=2,cp_backend=ring", 2, "does not support sliding_attention layers"),
+        ("pp=2,cp=2,cp_backend=ring", 4, "the ring backend"),
+    ):
+        with pytest.raises(AssertionError, match = reason):
             train(str(tmp_path), f"refused{world}", path, layout, world, trainer = "sft", four = True)
 
 
