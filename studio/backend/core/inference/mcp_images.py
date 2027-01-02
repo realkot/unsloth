@@ -402,6 +402,15 @@ def png_payloads_per_result(
     return newest_picture(results, cache)[0]
 
 
+def has_transparency(image):
+    # Pillow 13.1 stores PNG palette alpha on the palette after load().
+    return (
+        "A" in image.getbands()
+        or "transparency" in image.info
+        or getattr(image, "has_transparency_data", False)
+    )
+
+
 def _alpha_source(image):
     # convert("RGB") clips I;16, and point() rejects I;16B and I;16L.
     if image.mode.startswith("I;16"):
@@ -411,7 +420,7 @@ def _alpha_source(image):
         # A 16-bit tRNS key would match the wrong 8-bit samples.
         image.info.pop("transparency", None)
     # L and RGB PNGs can also carry transparency (tRNS).
-    if image.mode not in ("RGBA", "LA", "PA") and "transparency" not in image.info:
+    if not has_transparency(image):
         return image, None
     rgba = image if image.mode == "RGBA" else image.convert("RGBA")
     alpha = rgba.getchannel("A")

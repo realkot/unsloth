@@ -2218,7 +2218,7 @@ jobs:
           torch-spec: ${{ matrix.combo.torch_spec }}
           unsloth-zoo-ref: ${{ env.UNSLOTH_ZOO_REF }}
 
-      - name: Handle symbolic dimensions in the Zoo GGUF graph test (fork only)
+      - name: Apply compatibility fixes for the Zoo checkout (fork only)
         if: github.repository == 'realkot/unsloth'
         working-directory: ${{ runner.temp }}/unsloth-zoo
         run: |
@@ -2230,6 +2230,14 @@ jobs:
           if path.exists() and (source := path.read_text()).count(old) == 1:
               print("::notice::Zoo GGUF test: preserve placeholder indices but exclude symbolic sizes from dtype checks")
               path.write_text(source.replace(old, new))
+          # Mirror the Studio fix in the temporary Zoo checkout until upstream supports Pillow 13.1.
+          path = Path("unsloth_zoo/image_alpha.py")
+          if path.exists():
+              source = path.read_text()
+              old = 'return "A" in image.getbands() or image.info.get("transparency") is not None'
+              if source.count(old) == 1 and "has_transparency_data" not in source:
+                  print("::notice::Handle palette alpha in Pillow 13.1 for Zoo")
+                  path.write_text(source.replace(old, old + ' or getattr(image, "has_transparency_data", False)'))
           # Older TRL defaults apply assistant masks even to explicit labels.
           # The seq2seq case needs its actual collator, independent of TRL defaults.
           path = Path("tests/test_fix_untrained_tokens_shared_output_rows.py")

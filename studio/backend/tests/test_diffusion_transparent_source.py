@@ -8,7 +8,7 @@ import io
 
 import pytest
 
-from core.inference.diffusion import decode_b64_image
+from core.inference.diffusion import decode_b64_image, picture_to_keep
 from core.inference.diffusion_controlnet import preprocess_control
 
 PIL = pytest.importorskip("PIL.Image")
@@ -44,7 +44,12 @@ def test_transparent_line_art_still_gives_a_canny_edge_map():
 
 
 def test_a_paletted_transparent_png_reaches_the_model_on_white():
-    img = decode_b64_image(_data_url(_black_ink_on_transparent().quantize(colors = 4)))
+    url = _data_url(_black_ink_on_transparent().quantize(colors = 4))
+    img = decode_b64_image(url)
+    saved = picture_to_keep(url, img)
+    assert saved.mode == "RGBA"
+    assert saved.getpixel((5, 5))[3] == 0
+    assert saved.getpixel((100, 40))[3] == 255
     assert img.getpixel((5, 5)) == (255, 255, 255)
     assert img.getpixel((100, 40)) == (0, 0, 0)
 

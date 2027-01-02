@@ -440,7 +440,7 @@ from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from . import diffusion_hires, diffusion_upscalers
 from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
-from .mcp_images import flattened_rgb
+from .mcp_images import flattened_rgb, has_transparency
 from .media_decode_phase import decode_phase, denoise_phase
 from .media_plan import media_plan_scope
 from .stop_pacing import StopRequested, image_stop_enabled, image_stop_scope, paced_check
@@ -1980,7 +1980,7 @@ def picture_to_keep(data: str, flat: Any) -> Any:
     raw = data.strip()
     raw = raw.partition(",")[2] if raw.startswith("data:") else raw
     with Image.open(io.BytesIO(base64.b64decode(raw))) as head:
-        if "A" not in head.getbands() and "transparency" not in head.info:
+        if not has_transparency(head):
             return flat
     image = decode_b64_image(data, mode = "RGBA")
     if image.getchannel("A").getextrema()[0] == 255:
