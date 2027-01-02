@@ -184,60 +184,101 @@ jobs:
               tests/test_lo*gloo*.py
               tests/test_parallel_[!c]*gloo*.py
               tests/test_po*gloo*.py
+          # Each worker spawns multiple ranks. Limit simultaneous resident models.
           - shard: gloo-ep-1
-            split: 1/4
+            split: 1/6
+            workers: 2
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-ep-2
-            split: 2/4
+            split: 2/6
+            workers: 2
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-ep-3
-            split: 3/4
+            split: 3/6
+            workers: 2
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-ep-4
-            split: 4/4
+            split: 4/6
+            workers: 2
+            selection: >-
+              tests/test_e*gloo*.py
+              tests/test_la*gloo*.py
+          - shard: gloo-ep-5
+            split: 5/6
+            workers: 2
+            selection: >-
+              tests/test_e*gloo*.py
+              tests/test_la*gloo*.py
+          - shard: gloo-ep-6
+            split: 6/6
+            workers: 2
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-cp-files-1
-            split: 1/9
+            split: 1/12
+            workers: 2
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-2
-            split: 2/9
+            split: 2/12
+            workers: 2
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-3
-            split: 3/9
+            split: 3/12
+            workers: 2
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-4
-            split: 4/9
+            split: 4/12
+            workers: 2
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-5
-            split: 5/9
+            split: 5/12
+            workers: 2
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-6
-            split: 6/9
+            split: 6/12
+            workers: 2
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-7
-            split: 7/9
+            split: 7/12
+            workers: 2
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-8
-            split: 8/9
+            split: 8/12
+            workers: 2
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-9
-            split: 9/9
+            split: 9/12
+            workers: 2
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-10
+            split: 10/12
+            workers: 2
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-11
+            split: 11/12
+            workers: 2
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-12
+            split: 12/12
+            workers: 2
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-tp-env-1
@@ -478,9 +519,9 @@ jobs:
       PYTEST_ADDOPTS: --durations=40 ${{ github.event_name != 'pull_request' && '-p ran_record' || '' }}
     strategy:
       fail-fast: false
-      # Two workers: four, each spawning gloo ranks, come close to 16 GB.
+      # Run one multi-rank test at a time on the floor dependency stack.
       matrix:
-        part: ['1/5', '2/5', '3/5', '4/5', '5/5']
+        part: ['1/9', '2/9', '3/9', '4/9', '5/9', '6/9', '7/9', '8/9', '9/9']
     steps: &floor_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -536,7 +577,7 @@ jobs:
         run: |
           timeout --signal=INT --kill-after=60 1500 \
           python -m pytest ${{ matrix.selection || 'tests/test_cp_*.py tests/test_context_parallel*.py tests/test_ulysses*.py tests/test_parallel_env*.py tests/test_parallel_capabilities*.py tests/test_parallel_cp_*gloo*.py' }} \
-            -q -rs --tb=short -n 2 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            -q -rs --tb=short -n 1 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
 
       - name: How the ranks started (forked from the zygote, or spawned again and why)

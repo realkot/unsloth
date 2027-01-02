@@ -35,6 +35,11 @@ def _who() -> str:
     if _outer:
         return _outer
     # Not os.environ[...]: rank_zygote.py records those reads.
+    if os.name == "nt":
+        current = os.environ._data.get("PYTEST_CURRENT_TEST")
+        if current:
+            return current.split("::", 1)[0]
+        return _collecting or _parents_test() or "-"
     test = os.environ._data.get(b"PYTEST_CURRENT_TEST")
     if test:
         return test.decode("utf-8", "replace").split("::", 1)[0]
@@ -70,7 +75,7 @@ def _rel(path: str):
     found = _paths.get(path, 0)
     if found == 0:
         whole = path if path.startswith("<") else os.path.abspath(path)
-        found = whole[len(ROOT) :] if whole.startswith(ROOT) else None
+        found = whole[len(ROOT) :].replace(os.sep, "/") if whole.startswith(ROOT) else None
         if found is not None and (found.startswith(_SKIP) or "__pycache__" in found):
             found = None
         _paths[path] = found
@@ -248,7 +253,7 @@ def _on_audit(event, args):
         if not path.startswith("/"):
             path = os.path.join(os.getcwd(), path)
         path = os.path.normpath(path)
-        rel = "./" if path + "/" == ROOT else _rel(path)
+        rel = "./" if path + os.sep == ROOT else _rel(path)
         if rel is None or event == "open" and isinstance(args[1], str) and args[1][:1] in "wax":
             return
         note = (_who(), rel)
@@ -341,7 +346,7 @@ def start(
     global CALLED, OUT, ROOT, SOURCES, M
     if sys.version_info < (3, 12) or OUT:
         return
-    OUT, ROOT, SOURCES, M = out, root.rstrip("/") + "/", sources, sys.monitoring
+    OUT, ROOT, SOURCES, M = out, os.path.join(root, ""), sources, sys.monitoring
     CALLED = sources != ("unsloth/",)
     try:
         os.makedirs(OUT, exist_ok = True)

@@ -257,7 +257,7 @@ def test_a_file_that_measures_times_runs_after_the_others_alone(tmp_path, monkey
     monkeypatch.setattr(sys, "path", [*sys.path])
     import zoo_files
 
-    for name in ("tests/test_a.py", "tests/test_b.py", "tests/test_hf_xet_fallback.py"):
+    for name in ("tests/test_a.py", "tests/test_b.py", "tests/test_hf_xet_fallback.py", "tests/test_sft_role_names.py"):
         (tmp_path / name).parent.mkdir(exist_ok = True)
         (tmp_path / name).write_text("")
     calls, left = [], list(codes)
@@ -269,7 +269,7 @@ def test_a_file_that_measures_times_runs_after_the_others_alone(tmp_path, monkey
     conftest = ["--conftest", str((tmp_path / "tests" / "conftest.py").resolve())]
     assert runs == [
         ["-n", "4", *conftest, "tests/test_a.py", "tests/test_b.py"],
-        ["-n", "1", *conftest, "tests/test_hf_xet_fallback.py"],
+        ["-n", "1", *conftest, "tests/test_hf_xet_fallback.py", "tests/test_sft_role_names.py"],
     ]
 
 

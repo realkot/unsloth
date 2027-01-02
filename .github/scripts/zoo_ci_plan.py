@@ -32,8 +32,8 @@ SHARDS = 2  # the full suite's
 JOB_MINUTES = 40
 MOST = 0.6  # of the suite's time; above it the full shards run
 SERIAL = re.compile(
-    r"tests/test_hf_xet_fallback\.py"
-)  # zoo_files.py runs it alone: it measures times
+    r"tests/test_(?:hf_xet_fallback|sft_role_names)\.py"
+)  # zoo_files.py runs these alone: timing checks and CPU training
 KINDS = ("ran", "modules", "reads", "lists", "source", "programs")
 SKIPPED = "skipped on this host"  # zoo_ran_record.py writes it
 # Also in a string that is code. Not f"unsloth.models.{name}": the record has that load.

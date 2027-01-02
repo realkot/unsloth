@@ -1012,7 +1012,8 @@ def _core_files(entry: dict) -> dict:
             f == i or f.startswith(i.rstrip("/") + "/") or "*" in i and fnmatch.fnmatch(f, i)
             for i in ignores
         )
-        files |= {f for f in found if not ignored(f)}
+        paths = (f.replace(os.sep, "/") for f in found)
+        files |= {f for f in paths if not ignored(f)}
     return {
         **entry,
         "files": sorted(files - set(deselects)),
@@ -1186,7 +1187,7 @@ def plan(
         return {"all": "false", "jobs": json.dumps(jobs), "floor": "[]"}
     jobs = pack({t for t in tests if ":" not in t}, legs["main"], seconds)
     floor = {t.partition(":")[2] for t in tests if ":" in t}
-    entry = [{"files": legs["floor"][0]["files"], "workers": 2}] if floor else []
+    entry = [{"files": legs["floor"][0]["files"], "workers": 1}] if floor else []
     pinned = pack(floor, entry, {n[6:]: s for n, s in seconds.items() if n.startswith("floor:")})
     limit = sum(map(len, legs.values()))
     if len(jobs) + len(pinned) >= limit:
